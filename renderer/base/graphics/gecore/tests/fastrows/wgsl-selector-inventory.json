@@ -1,0 +1,1474 @@
+{
+  "status": "SOURCE AUDIT ONLY. No shader folding or coverage pass claimed. Any source hash change requires renewed selector review.",
+  "sources": {
+    "ge_shader.hpp": "d6fa855cd056c02b435ecc89bf5564cfde09ee86547ba5581da6ee952b1f1d75",
+    "ge_look_wgsl.hpp": "b8af3638c534d13a4a1418034ebae5252e344bb10c04909eb0f7496c65414c9c"
+  },
+  "shape_words": 32,
+  "shape_hex_digits": 256,
+  "identity_bytes": 16,
+  "uniform_accesses": [
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.flags.x",
+      "classification": "selector",
+      "contract": "draw words1-4/all feature flags,bone count,tfn,projection source",
+      "lines": [
+        53
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.misc.w",
+      "classification": "development-debug-selector",
+      "contract": "actual pipeline DBG and draw word20 debugclass; no debug row qualifies product coverage",
+      "lines": [
+        58
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.flags.z",
+      "classification": "selector",
+      "contract": "draw words1-4/all feature flags,bone count,tfn,projection source",
+      "lines": [
+        59
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.flags.y",
+      "classification": "selector",
+      "contract": "draw words1-4/all feature flags,bone count,tfn,projection source",
+      "lines": [
+        71
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.flags.w",
+      "classification": "selector",
+      "contract": "draw words1-4/all feature flags,bone count,tfn,projection source",
+      "lines": [
+        72
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.lights",
+      "classification": "selector",
+      "contract": "draw words5-8/light enable,type,computation",
+      "lines": [
+        73
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.envmap.x",
+      "classification": "selector",
+      "contract": "draw words9-11/env indices,CMAT",
+      "lines": [
+        74
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.envmap.y",
+      "classification": "selector",
+      "contract": "draw words9-11/env indices,CMAT",
+      "lines": [
+        75
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.envmap.z",
+      "classification": "selector",
+      "contract": "draw words9-11/env indices,CMAT",
+      "lines": [
+        76
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.atest.x",
+      "classification": "selector",
+      "contract": "draw word12/alpha comparison function",
+      "lines": [
+        77
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.ctest.x",
+      "classification": "selector",
+      "contract": "draw word13/colour comparison function",
+      "lines": [
+        78
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw.x",
+      "classification": "selector",
+      "contract": "draw word14/factor,op,logic,keep selectors",
+      "lines": [
+        79
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw2.y",
+      "classification": "selector",
+      "contract": "draw word15/targetPSM",
+      "lines": [
+        80
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.extra.w",
+      "classification": "selector",
+      "contract": "draw word16/all alpha,projection,shadow,style,padded-filter mode bits",
+      "lines": [
+        81,
+        85
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw.w",
+      "classification": "selector",
+      "contract": "draw word21/protectedRGBbits",
+      "lines": [
+        82
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw2.x",
+      "classification": "selector",
+      "contract": "draw word22/protectedAlphabits",
+      "lines": [
+        83
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rtrect.zw",
+      "classification": "mixed",
+      "contract": "sign bits are draw word18/wrap; magnitude remains numeric",
+      "lines": [
+        84,
+        238,
+        247
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.mat_amb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        89,
+        126
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.mat_dif",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        90
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.mat_spe",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        91
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.mat_emi.rgb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        92
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.amb_light.rgb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        92
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.lpos",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        99,
+        101,
+        182,
+        182
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.latt",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        102,
+        102,
+        102
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.ldir",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        105
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.lspot",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        106,
+        106
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.lamb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        110
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.misc.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        112,
+        116
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.ldif",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        113
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.lspe",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        116
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.tgt.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        128,
+        156
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.tgt.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        129,
+        156
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.texinfo.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        132
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.bones",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        142,
+        143
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.world",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        147,
+        148
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.view",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        150
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.proj",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        151
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_scale.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        153
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_center.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        153
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.tgt.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        153
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_scale.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        154
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_center.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        154
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.tgt.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        154
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_scale.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        155
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.vp_center.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        155
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.uvparam.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        160
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.uvparam.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        160
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.texm",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        170,
+        179,
+        179
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.texinfo.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        172,
+        180
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.texinfo.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        172
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.fog.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        186
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.fog.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        186
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw2.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        209
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw2.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        209
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rtrect.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        238,
+        247
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.extra.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        241,
+        241,
+        248,
+        249
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.env.rgb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        263
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.fog_color.rgb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        289
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.ctest.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        291
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.ctest.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        292
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.atest.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        295
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.atest.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        296
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.misc.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        298
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.misc.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        298
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.extra.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        301
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.texinfo.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        305
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.env.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        307
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.fix.rgb",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        309,
+        354,
+        650
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.extra.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        317,
+        366,
+        658
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        329,
+        329,
+        329
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.rmw.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        335,
+        335,
+        335
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "rect.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        395
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "rect.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        395
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt.z",
+      "classification": "selector",
+      "contract": "reinterpret targetPSM",
+      "lines": [
+        438
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt.w",
+      "classification": "selector",
+      "contract": "reinterpret targetscale",
+      "lines": [
+        439
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt2.z",
+      "classification": "selector",
+      "contract": "reinterpret outscale",
+      "lines": [
+        440
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt2.w",
+      "classification": "selector",
+      "contract": "reinterpret scenescale/stroke enabled",
+      "lines": [
+        441
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex.z",
+      "classification": "selector",
+      "contract": "reinterpret sourcePSM",
+      "lines": [
+        442
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex.w",
+      "classification": "selector",
+      "contract": "reinterpret swizzle",
+      "lines": [
+        443
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex2.z",
+      "classification": "selector",
+      "contract": "reinterpret CLUTentrycount",
+      "lines": [
+        444
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex2.w",
+      "classification": "selector",
+      "contract": "reinterpret CLUTPSM",
+      "lines": [
+        445
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.cmode.x",
+      "classification": "selector",
+      "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
+      "lines": [
+        446
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.cmode.y",
+      "classification": "selector",
+      "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
+      "lines": [
+        447
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.cmode.z",
+      "classification": "selector",
+      "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
+      "lines": [
+        448
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.cmode.w",
+      "classification": "selector",
+      "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
+      "lines": [
+        449
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        468,
+        517
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        470,
+        471,
+        518,
+        518,
+        519
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        472,
+        472,
+        519,
+        519
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt2.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        473,
+        490,
+        520
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tgt2.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        473,
+        490,
+        520
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.xtra.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        490
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.xtra.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        490
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.xtra.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        491
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.clut",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        502,
+        528,
+        575
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.tex.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        509
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "r.ink",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        569
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "sp.bit",
+      "classification": "selector",
+      "contract": "sync full bit/format exact family",
+      "lines": [
+        612
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "sp.psm",
+      "classification": "selector",
+      "contract": "sync full bit/format exact family",
+      "lines": [
+        613
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "b.o.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        635
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "b.o.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        636
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "b.r.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        636
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p0.x",
+      "classification": "mixed",
+      "contract": "fold bloom positive/disabled selector; numeric strength retained",
+      "lines": [
+        26,
+        85
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.rect.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        32,
+        64,
+        80
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p3.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        32
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p0.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        37
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p0.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        37
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p1.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        69
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p0.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        72
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p3.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        76
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p2.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        77
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p2.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        77
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p2.x",
+      "classification": "mixed",
+      "contract": "fold speed enabled/disabled selector; numeric strength and pixel threshold retained",
+      "lines": [
+        77
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.inset.xy",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        78
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.inset.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        78
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p1.x",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        89
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p1.y",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        91
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p1.z",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        92
+      ]
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "access": "L.p2.w",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        93
+      ]
+    }
+  ],
+  "uniform_condition_lines": [
+    {
+      "file": "ge_shader.hpp",
+      "line": 53,
+      "code": "fn has(f: u32) -> bool { if ((FMASK & f) == f) { return (FVAL & f) != 0u; } return (u.flags.x & f) != 0u; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 58,
+      "code": "fn dbgw() -> f32 { if (DBG) { return u.misc.w; } return 0.0; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 59,
+      "code": "fn tfn() -> u32 { if (TFN < 8u) { return TFN; } return u.flags.z; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 71,
+      "code": "fn row_bones()->u32{if(ROW_EXACT){return ROW_BONES;}return u.flags.y;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 72,
+      "code": "fn row_proj_source()->u32{if(ROW_EXACT){return ROW_PROJ;}return u.flags.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 73,
+      "code": "fn row_light(i:u32)->u32{if(ROW_EXACT){return array<u32,4>(ROW_L0,ROW_L1,ROW_L2,ROW_L3)[i];}return u.lights[i];}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 74,
+      "code": "fn row_env_s()->u32{if(ROW_EXACT){return ROW_ENVS;}return u.envmap.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 75,
+      "code": "fn row_env_t()->u32{if(ROW_EXACT){return ROW_ENVT;}return u.envmap.y;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 76,
+      "code": "fn row_cmat()->u32{if(ROW_EXACT){return ROW_CMAT;}return u.envmap.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 77,
+      "code": "fn row_afunc()->u32{if(ROW_EXACT){return ROW_AFUNC;}return u.atest.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 78,
+      "code": "fn row_cfunc()->u32{if(ROW_EXACT){return ROW_CFUNC;}return u.ctest.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 79,
+      "code": "fn row_rmw()->u32{if(ROW_EXACT){return ROW_RMW;}return u.rmw.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 80,
+      "code": "fn row_psm()->u32{if(ROW_EXACT){return ROW_PSM;}return u.rmw2.y;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 81,
+      "code": "fn row_extra()->u32{if(ROW_EXACT){return ROW_EXTRA;}return u.extra.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 82,
+      "code": "fn row_pmask_rgb()->u32{if(ROW_EXACT){return ROW_PMASK_RGB;}return u.rmw.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 83,
+      "code": "fn row_pmask_a()->u32{if(ROW_EXACT){return ROW_PMASK_A;}return u.rmw2.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 84,
+      "code": "fn row_repeat()->vec2<bool>{if(ROW_EXACT){return vec2<bool>((ROW_WRAP&1u)!=0u,(ROW_WRAP&2u)!=0u);}return u.rtrect.zw<vec2f(0.0);}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 85,
+      "code": "fn row_padded_pack()->bool{if(ROW_EXACT){return ROW_TEXMODE==3u&&(ROW_EXTRA&0x8000000u)!=0u;}return (u.extra.w&0x8000000u)!=0u;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 89,
+      "code": "let ma = select(u.mat_amb, cv, (cmat & 1u) != 0u);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 90,
+      "code": "let md = select(u.mat_dif, cv, (cmat & 2u) != 0u);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 91,
+      "code": "let ms = select(u.mat_spe, cv, (cmat & 4u) != 0u);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 99,
+      "code": "if (typ == 0u) { L = normalize(u.lpos[i].xyz); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 106,
+      "code": "att = select(0.0, att * pow(max(sd, 0.0), u.lspot[i].x), sd >= u.lspot[i].y);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 112,
+      "code": "if (comp == 2u) { dif = pow(ndl, u.misc.x); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 113,
+      "code": "c += att * dif * u.ldif[i].rgb * md.rgb;"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 126,
+      "code": "if (!has(F_HAS_COLOR)) { col = u.mat_amb; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 172,
+      "code": "if (m == 0u && pm != 0u) { uvq = vec3f(t.x * u.texinfo.z, t.y * u.texinfo.w, uvq.z); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 179,
+      "code": "else if (pb == 242u) { uvq = vec3f(u.texm[3].x / 4.0, u.texm[3].y / 4.0, 1.0); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 180,
+      "code": "else if (pb == 239u) { uvq = vec3f(f32(pm) / 4.0, u.texinfo.z * 64.0 * 0.5, 1.0); } }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 209,
+      "code": "let row = select(u.rmw2.w, u.rmw2.z, (px.y & 3u) < 2u) >> (((px.y & 1u) * 16u) + (px.x & 3u) * 4u);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 241,
+      "code": "if(has(F_LOD_CONST)){lod=bitcast<f32>(u.extra.x);}else if(has(F_LOD_BIAS)){lod+=bitcast<f32>(u.extra.x);}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 247,
+      "code": "if (has(F_RTT)) { let keep = row_repeat(); uv = u.rtrect.xy + select(clamp(uv, vec2f(0.0), vec2f(1.0)), uv, keep) * abs(u.rtrect.zw); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 248,
+      "code": "if (has(F_LOD_CONST)) { t = textureSampleLevel(tex, smp, uv, bitcast<f32>(u.extra.x)); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 249,
+      "code": "else if (has(F_LOD_BIAS)) { t = textureSampleBias(tex, smp, uv, bitcast<f32>(u.extra.x)); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 263,
+      "code": "case 2u: { r = vec4f(mix(c.rgb, u.env.rgb, t.rgb), select(c.a, c.a * t.a, rgba)); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 289,
+      "code": "if (has(F_FOG)) { c = vec4f(mix(u.fog_color.rgb, c.rgb, i.fogz.x), c.a); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 292,
+      "code": "if (!cmp(row_cfunc(), px & m, u.ctest.y & m)) { discard; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 296,
+      "code": "if (!cmp(row_afunc(), q8(c.a) & m, u.atest.y & m)) { discard; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 298,
+      "code": "if (has(F_DEPTH_RANGE) && (i.fogz.y < u.misc.y || i.fogz.y > u.misc.z)) { discard; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 305,
+      "code": "if (dbgw() > 1.5) { let uvd = i.uvq.xy / i.uvq.z; let sz = u.texinfo.xy * (dbgw() - 2.0); fp = max(length(dpdx(uvd * sz)), length(dpdy(uvd * sz))); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 307,
+      "code": "if (dbgw() > 1.5) { let id = u32(u.env.w); return vec4f(clamp(fp / 16.0, 0.0, 1.0), f32(id & 255u) / 255.0, f32(id >> 8u) / 255.0, 1.0); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 309,
+      "code": "if (has(F_PREMUL_SFIX)) { c = vec4f(c.rgb * u.fix.rgb, c.a); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 317,
+      "code": "if (has(F_ALPHA_SET)) { c = vec4f(c.rgb, bitcast<f32>(u.extra.z)); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 354,
+      "code": "if (has(F_PREMUL_SFIX)) { rgb = rgb * u.fix.rgb; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 438,
+      "code": "override R_TARGET_PSM:u32=0u;fn row_r0()->u32{if(R_EXACT){return R_TARGET_PSM;}return r.tgt.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 439,
+      "code": "override R_TARGET_SCALE:u32=0u;fn row_r1()->u32{if(R_EXACT){return R_TARGET_SCALE;}return r.tgt.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 440,
+      "code": "override R_OUT_SCALE:u32=0u;fn row_r2()->u32{if(R_EXACT){return R_OUT_SCALE;}return r.tgt2.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 441,
+      "code": "override R_SCENE_SCALE:u32=0u;fn row_r3()->u32{if(R_EXACT){return R_SCENE_SCALE;}return r.tgt2.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 442,
+      "code": "override R_TEX_PSM:u32=0u;fn row_r4()->u32{if(R_EXACT){return R_TEX_PSM;}return r.tex.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 443,
+      "code": "override R_SWIZZLE:u32=0u;fn row_r5()->u32{if(R_EXACT){return R_SWIZZLE;}return r.tex.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 444,
+      "code": "override R_CLUT_COUNT:u32=0u;fn row_r6()->u32{if(R_EXACT){return R_CLUT_COUNT;}return r.tex2.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 445,
+      "code": "override R_CLUT_PSM:u32=0u;fn row_r7()->u32{if(R_EXACT){return R_CLUT_PSM;}return r.tex2.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 446,
+      "code": "override R_SHIFT:u32=0u;fn row_r8()->u32{if(R_EXACT){return R_SHIFT;}return r.cmode.x;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 447,
+      "code": "override R_MASK:u32=0u;fn row_r9()->u32{if(R_EXACT){return R_MASK;}return r.cmode.y;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 448,
+      "code": "override R_START:u32=0u;fn row_r10()->u32{if(R_EXACT){return R_START;}return r.cmode.z;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 449,
+      "code": "override R_CMODE:u32=0u;fn row_r11()->u32{if(R_EXACT){return R_CMODE;}return r.cmode.w;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 470,
+      "code": "if (addr >= r.tgt.x) {"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 473,
+      "code": "if (y < r.tgt2.y && x < r.tgt2.x) { return (pix_word(x, y) >> ((o % tb) * 8u)) & 255u; }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 490,
+      "code": "if ((row_r11() & 0x20000u) != 0u && px.x < (r.tgt2.x - r.xtra.x) * row_r2() && px.y < (r.tgt2.y - r.xtra.y) * row_r2()) {"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 517,
+      "code": "{ let addr0 = r.tex.x + off; let tb = select(2u, 4u, row_r0() == 3u);"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 518,
+      "code": "if (addr0 >= r.tgt.x && nb == tb && ((addr0 - r.tgt.x) % tb) == 0u) {"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 520,
+      "code": "if (y < r.tgt2.y && x < r.tgt2.x) { w = pix_word(x, y); fast = true; } } }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 612,
+      "code": "fn row_sync_bit()->u32{if(SYNC_EXACT){return SYNC_BIT;}return sp.bit;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 613,
+      "code": "fn row_sync_psm()->u32{if(SYNC_EXACT){return SYNC_PSM;}return sp.psm;}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 650,
+      "code": "if (has(F_PREMUL_SFIX)) { c = vec4f(c.rgb * u.fix.rgb, c.a); }"
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "line": 26,
+      "code": "fn row_bloom_active()->bool{if(LOOK_EXACT){return LOOK_BLOOM;}return L.p0.x>0.0;}"
+    },
+    {
+      "file": "ge_look_wgsl.hpp",
+      "line": 78,
+      "code": "if (all(ruv >= L.inset.xy) && all(ruv <= L.inset.zw)) { m = 0.0; }"
+    }
+  ],
+  "external_actual_binding_selectors": [
+    "texture route: only actual ready resident pack bound =>3",
+    "native sampler key",
+    "physical routewrap sign bits",
+    "actual Main/Dual/RMW/alpha/utility program and finalized key",
+    "physical adapter/device capabilities and class",
+    "postlook bloom/speed positivity derived from finalized UBO"
+  ],
+  "numeric_predicates_preserved": [
+    "actual pixel alpha/colour/depth comparison result",
+    "light ndl/distance and geometric normal nonzero",
+    "coordinate bounds/clip/CLUT index bounds",
+    "per-pixel AA contrast, speed mask and inset membership",
+    "sampled alpha/UV debug display (development only)"
+  ],
+  "review_limit": "The inventory covers current source reads; integrated override wiring and compiler folding still require CPU/GPU differential tests."
+}

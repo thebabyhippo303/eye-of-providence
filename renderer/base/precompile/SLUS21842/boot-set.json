@@ -1,0 +1,20 @@
+{
+  "format": "nimbus.boot-set.v1",
+  "game": "SLUS21842",
+  "console": "PS2",
+  "core": "graphics/gscore",
+  "pipelines": 93,
+  "shader_modules": 5,
+  "draw_pipelines": 90,
+  "utility_pipelines": 3,
+  "locked": true,
+  "creations_after_lock": 0,
+  "creation_after_lock_aborts": true,
+  "stencil_rule": "live-buffer",
+  "per_draw_blend": true,
+  "dual_source": true,
+  "adapter": "Intel(R) Arc(tm) Graphics (MTL)",
+  "group": "vulkan-intel",
+  "recorded_by": "graphics/gscore/tools/gscore_boot.cpp",
+  "fingerprint": "d1dff602045647372fe71ee2caccc99368241be88c930e7253a6e7c0a58919ff"
+}

@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.patch -text
+*.dds binary
+*.inc linguist-generated=true
+
+*.ngsf binary
+*.png binary
+
+*.ngef binary
+*.nagb binary
+*.ngxf binary

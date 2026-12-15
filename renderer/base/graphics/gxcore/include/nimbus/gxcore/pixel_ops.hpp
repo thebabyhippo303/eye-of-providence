@@ -1,0 +1,228 @@
+// Copyright (c) 2026 The Nimbus Project.
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+// Destination-dependent GX shaders and conservative bounds shared by the window
+// and offscreen encoders. Neither path needs a readback to host memory.
+#include <nimbus/gxcore/gxcore.hpp>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace nimbus::gxcore::pixels {
+namespace core = nimbus::gxcore;
+
+// The EFB stores the upper n bits. Select their nearest UNORM8 code
+// explicitly so the last rounding step is the same on every host.
+inline constexpr float clear_level(std::uint32_t channel, unsigned bits) {
+  const unsigned maximum = (1u << bits) - 1u;
+  const unsigned code = channel >> (8u - bits);
+  return float((code * 255u + maximum / 2u) / maximum) / 255.f;
+}
+
+
+inline bool dualOutput(const core::PipelineKey& k, bool dual) {
+  return dual && k.shader.tev_valid && k.shader.use_dst_alpha && !k.logic_op_enable;
+}
+
+// Fixed-function blend factors cannot implement bitwise AND, XOR,
+// or the other binary truth tables exactly. These draws need the prior texel.
+inline bool ordered(const core::PipelineKey& k, bool dual) {
+  // These TEV operations are already exact in GXCore. Invert uses one
+  // minus the destination color, the others only need the incoming pixel.
+  if (k.logic_op_enable && k.shader.tev_valid && !k.shader.use_dst_alpha) {
+    switch (static_cast<core::LogicOp>(k.logic_op_mode)) {
+    case core::LogicOp::Clear:
+    case core::LogicOp::Copy:
+    case core::LogicOp::Invert:
+    case core::LogicOp::CopyInverted:
+    case core::LogicOp::Set: return false;
+    default: break;
+    }
+  }
+  return k.logic_op_enable || (k.shader.use_dst_alpha && !dualOutput(k,dual));
+}
+
+// The device-independent vertex and TEV calculation remain GXCore's. These are
+// the exact fragment entry signatures emitted by wgsl.cpp and tev.cpp.
+inline void replaceOne(std::string& program, std::string_view oldPart, std::string_view newPart) {
+  const auto at = program.find(oldPart);
+  if (at == std::string::npos || program.find(oldPart,at+oldPart.size()) != std::string::npos)
+    throw std::runtime_error("GX: unexpected GXCore fragment output declaration");
+  program.replace(at,oldPart.size(),newPart);
+}
+
+// WGSL gx_keep(v, f): the value EFB pixel format f keeps of an 8-bit result v (0..1): RGBA6_Z24 (1) the top 6 bits of
+// each channel, RGB565_Z16 (2) the colour's top 5, 6 and 5 (gxcore's fragment result keeps the same, eop_gc_efb_format.hpp)
+inline const char* keep_wgsl() {
+  return "\nfn gx_level8(v: vec4f) -> vec4u { return vec4u(round(clamp(v, vec4f(0.0), vec4f(1.0)) * 255.0)); }\n"
+         "fn gx_keep(v: vec4f, f: u32) -> vec4f {\n"
+         "  let c = gx_level8(v);\n"
+         "  if (f == 1u) { return round(vec4f(c >> vec4u(2u)) * (255.0 / 63.0)) / 255.0; }\n"
+         "  if (f == 2u) { return vec4f(round(vec3f(c.rgb >> vec3u(3u, 2u, 3u)) * 255.0 / vec3f(31.0, 63.0, 31.0)) / 255.0, v.a); }\n"
+         "  return v;\n"
+         "}\n";
+}
+
+// (an EFB with no alpha plane, every format but RGBA6_Z24, reads its alpha as 1: see gx_raster::factor)
+inline std::string rgbFactor(unsigned code, bool source, bool alphaPlane = true) {
+  const char* f[] = {"vec3f(0.0)", "vec3f(1.0)", source ? "d.rgb" : "s.rgb",
+                     source ? "(vec3f(1.0)-d.rgb)" : "(vec3f(1.0)-s.rgb)",
+                     "vec3f(a)", "vec3f(1.0-a)", alphaPlane ? "vec3f(d.a)" : "vec3f(1.0)", alphaPlane ? "vec3f(1.0-d.a)" : "vec3f(0.0)"};
+  return f[code & 7u];
+}
+
+inline std::string shader(const core::PipelineKey& k, bool dual, bool compact = false,
+                          const core::WgslOptions& wgsl = {}, bool perSample = false) {
+  auto code = k.shader;
+  if (k.logic_op_enable && ordered(k,dual)) code.logic_op_shader = 0;  // no pre-inversion by the approximate path
+  auto program = core::draw_shader_wgsl(code,compact,wgsl);
+  if (dualOutput(k,dual)) {
+    replaceOne(program, "@location(0) color: vec4f,", "@location(0) @blend_src(0) color: vec4f,");
+    return "enable dual_source_blending;\n" + program;
+  }
+  if (!ordered(k,dual)) return program;
+  const bool hasAlpha = code.tev_valid && code.use_dst_alpha;
+  const bool hasDepth = code.tev_valid && code.per_pixel_depth;
+  const bool structured = hasAlpha || hasDepth;
+  if (structured) {
+    if (hasAlpha)
+      replaceOne(program, "@location(0) @blend_src(1) blend_src: vec4f,", "blend_src: vec4f,");
+    replaceOne(program, "@fragment\nfn fs_main(in: VertexOut) -> FragOut",
+                        "fn gx_source(in: VertexOut) -> FragOut");
+  } else {
+    replaceOne(program, "@fragment\nfn fs_main(in: VertexOut) -> @location(0) vec4f",
+                        "fn gx_source(in: VertexOut) -> vec4f");
+  }
+  program += keep_wgsl();
+  program += perSample ? "\n@group(0) @binding(0) var prior_color: texture_multisampled_2d<f32>;\n"
+                       : "\n@group(0) @binding(0) var prior_color: texture_2d<f32>;\n";
+  if (k.shader.use_dst_alpha && !hasAlpha)
+    program += "@group(0) @binding(1) var<uniform> fixed_alpha: u32;\n";
+  if (hasDepth)
+    program += "struct GxResult { @location(0) color: vec4f, @builtin(frag_depth) depth: f32, };\n";
+  program += perSample ? "@fragment\nfn fs_main(in: VertexOut, @builtin(sample_index) sample_id: u32) -> "
+                       : "@fragment\nfn fs_main(in: VertexOut) -> ";
+  program += hasDepth ? "GxResult {\n" : "@location(0) vec4f {\n";
+  program += "  let raw = gx_source(in);\n";
+  program += structured ? "  let s = raw.color;\n" : "  let s = raw;\n";
+  program += perSample ? "  let d = textureLoad(prior_color,vec2i(in.pos.xy),i32(sample_id));\n"
+                       : "  let d = textureLoad(prior_color,vec2i(in.pos.xy),0);\n";
+  if (k.logic_op_enable) {
+    static constexpr const char* truth[] = {
+      "vec4u(0u)", "left & right", "left & (~right)", "left",
+      "(~left) & right", "right", "left ^ right", "left | right",
+      "~(left | right)", "~(left ^ right)", "~right", "left | (~right)",
+      "~left", "(~left) | right", "~(left & right)", "vec4u(levels)"
+    };
+    // (the levels the EFB keeps: a logic op on them is the op on the 8-bit values with the low bits dropped after)
+    const bool rgb565 = wgsl.efb_rgb565 && k.shader.efb_pixel_format == 2u;
+    program += code.rgba6_format ? "  let levels = vec4u(63u);\n" : rgb565 ? "  let levels = vec4u(31u, 63u, 31u, 255u);\n" : "  let levels = vec4u(255u);\n";
+    program += "  let left = vec4u(round(s*vec4f(levels)));\n"
+               "  let right = vec4u(round(d*vec4f(levels)));\n"
+               "  var outColor = vec4f((";
+    program += truth[k.logic_op_mode & 15u];
+    program += ") & levels) / vec4f(levels);\n";
+    if (code.rgba6_format || rgb565) program += "  outColor = round(outColor * 255.0) / 255.0;\n";
+  } else {
+    program += hasAlpha ? "  let a = raw.blend_src.a;\n" : "  let a = s.a;\n";
+    if (k.blend_subtract) {
+      program += "  var outColor = vec4f(d.rgb - s.rgb,s.a);\n";
+    } else if (k.blend_enable) {
+      const bool alphaPlane = k.shader.efb_pixel_format == 1u;
+      program += "  var outColor = vec4f(s.rgb * " + rgbFactor(k.src_factor,true,alphaPlane) +
+                 " + d.rgb * " + rgbFactor(k.dst_factor,false,alphaPlane) + ",s.a);\n";
+    } else {
+      program += "  var outColor = s;\n";
+    }
+  }
+  {   // a blend's result, kept in the EFB's bits (a logic op's already is)
+    const unsigned f = k.shader.efb_pixel_format;
+    if (!k.logic_op_enable && (f == 1u || (f == 2u && wgsl.efb_rgb565)))
+      program += "  outColor = gx_keep(outColor, " + std::to_string(f) + "u);\n";
+  }
+  if (k.shader.use_dst_alpha) {
+    program += hasAlpha ? "  outColor.a = s.a;\n" : "  outColor.a = round(f32(fixed_alpha >> 2u) * (255.0 / 63.0)) / 255.0;\n";
+  }
+  program += hasDepth ? "  return GxResult(outColor,raw.depth);\n}\n" : "  return outColor;\n}\n";
+  return program;
+}
+
+// A snapshot can serve several adjacent triangles when none reads a pixel
+// written by an earlier triangle in the same group. Stay in framebuffer pixels.
+struct Region {
+  unsigned x0,y0,x1,y1;
+  bool empty() const { return x0>=x1 || y0>=y1; }
+  bool overlaps(Region b) const { return x0<b.x1 && b.x0<x1 && y0<b.y1 && b.y0<y1; }
+  void include(Region b) {
+    x0=std::min(x0,b.x0); y0=std::min(y0,b.y0);
+    x1=std::max(x1,b.x1); y1=std::max(y1,b.y1);
+  }
+};
+
+// Only take the tight-bounds path for axis-aligned orthographic sprites with
+// an identity model transform. Unknown and 3D draws use the entire scissor.
+inline bool sprites(const core::DrawPlan& p, unsigned scale) {
+  const auto& sh=p.pipeline.shader;
+  if (!p.viewport_valid || sh.has_pos_mtx_idx || sh.dualtex_enabled || p.palette_slots ||
+      !p.subdraws.empty() || p.vertex_stride < 16 || p.vertex_stride % sizeof(float) ||
+      (!p.compact_vertices && p.vertex_stride != core::kVertexStrideBytes) ||
+      p.gpu_decode || sh.litchan[0].matrix_palette) return false;
+  const auto& v=p.viewport;
+  if (!(v[0]>0 && v[1]<0 && v[0]*scale<=4096 && -v[1]*scale<=4096 &&
+        std::fabs(v[3])<=4096 && std::fabs(v[4])<=4096)) return false;
+  const auto& c=p.constants;
+  for (unsigned row=0;row<3;++row)
+    for (unsigned col=0;col<4;++col)
+      if (c.posnormalmatrix[row][col]!=(row==col?1.f:0.f)) return false;
+  const auto& m=c.projection;
+  return m[3][0]==0 && m[3][1]==0 && m[3][2]==0 && m[3][3]==1 &&
+         m[0][1]==0 && m[0][2]==0 && m[1][0]==0 && m[1][2]==0 &&
+         m[2][0]==0 && m[2][1]==0 && std::fabs(m[0][3])<=4 && std::fabs(m[1][3])<=4;
+}
+
+inline Region spriteRegion(const core::DrawPlan& p, std::size_t at, unsigned scale,
+                           Region clip, unsigned& count, bool multi = false) {
+  const auto& m=p.constants.projection;
+  const auto& v=p.viewport;
+  double x0=clip.x1, y0=clip.y1, x1=clip.x0, y1=clip.y0;
+  const float* pos[6]{};
+  const unsigned n=(at+6<=p.indices.size()) ? 6 : 3;
+  for (unsigned j=0;j<n;++j) {
+    const std::size_t i=p.indices[at+j];
+    // Both layouts keep XYZ at byte zero. Compact records have a smaller stride.
+    const std::size_t stride=p.vertex_stride/sizeof(float);
+    if (i>=p.vertex_count || stride<3 || (i+1)>p.vertices.size()/stride) return clip;
+    pos[j]=p.vertices.data()+i*stride;
+    if (j>=3) continue;
+    const double u=double(pos[j][0])*m[0][0]+m[0][3];
+    const double t=double(pos[j][1])*m[1][1]+m[1][3];
+    if (!(std::fabs(u)<=4 && std::fabs(t)<=4 && std::isfinite(pos[j][2]))) return clip;
+    const double x=(u*v[0]+v[3]-p.viewport_offset[0])*scale;
+    const double y=(t*v[1]+v[4]-p.viewport_offset[1])*scale;
+    x0=std::min(x0,x); y0=std::min(y0,y);
+    x1=std::max(x1,x); y1=std::max(y1,y);
+  }
+  // Two triangles of a rectangle share a diagonal and cannot cover the same
+  // sample. Check positions, including Z, rather than assuming index order.
+  if (n==6 && pos[0][1]==pos[1][1] && pos[1][0]==pos[2][0] &&
+      pos[0][0]==pos[3][0] && pos[0][1]==pos[3][1] &&
+      pos[2][0]==pos[4][0] && pos[2][1]==pos[4][1] &&
+      pos[5][0]==pos[0][0] && pos[5][1]==pos[2][1] &&
+      pos[0][2]==pos[1][2] && pos[0][2]==pos[2][2] && pos[0][2]==pos[3][2] &&
+      pos[0][2]==pos[4][2] && pos[0][2]==pos[5][2]) count=6;
+  // Allow a quarter pixel for rounding. With MSAA any point within
+  // the pixel can be sampled, including both sides of its center.
+  const double pad = multi ? .75 : .25;
+  auto lo=[pad](double x,unsigned l,unsigned h) {
+    return unsigned(std::clamp(std::ceil(x-.5-pad),double(l),double(h)));
+  };
+  auto hi=[pad](double x,unsigned l,unsigned h) {
+    return unsigned(std::clamp(std::floor(x-.5+pad)+1,double(l),double(h)));
+  };
+  return {lo(x0,clip.x0,clip.x1),lo(y0,clip.y0,clip.y1),
+          hi(x1,clip.x0,clip.x1),hi(y1,clip.y0,clip.y1)};
+}
+
+} // namespace nimbus::gxcore::pixels

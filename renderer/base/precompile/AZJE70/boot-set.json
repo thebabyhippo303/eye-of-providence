@@ -1,0 +1,14 @@
+{
+  "format": "nimbus.boot-set.v1",
+  "game": "AZJE70",
+  "console": "GBA",
+  "core": "native/sagas (agb)",
+  "pipelines": 24,
+  "shader_modules": 1,
+  "locked": true,
+  "creations_after_lock": 0,
+  "creation_after_lock_aborts": true,
+  "adapter": "Intel(R) Arc(tm) Graphics (MTL)",
+  "recorded_by": "native/sagas/agb_boot.cpp",
+  "fingerprint": "693705ec1392d618046dfd2b64923172182628d9a4c5553350c92cb820f5d1ec"
+}

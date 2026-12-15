@@ -1,0 +1,1618 @@
+266c1cf8de969a364afa4fa49311631fc99a881e (encounter/dawn v20260618.032059) + the nimbus1 change (src/dawn/native/opengl/SwapChainEGL.cpp, see dawn-prebuilt-v20260618.032059-nimbus1-linux-x86_64.patch.txt)
+nimbus2 patch on top of that (the same source for linux-x86_64, android-aarch64 and windows-amd64):
+ 26 files changed, 1053 insertions(+), 55 deletions(-)   (fix4 of 2026-11-10 10:35 included: stencil mask order for ARM Mali)
+diff --git a/docs/dawn/features/nimbus_dynamic_render_state.md b/docs/dawn/features/nimbus_dynamic_render_state.md
+new file mode 100644
+index 0000000..d2e6df5
+--- /dev/null
++++ b/docs/dawn/features/nimbus_dynamic_render_state.md
+@@ -0,0 +1,52 @@
++# Nimbus dynamic render state (nimbus2)
++
++Copyright (c) 2026 The Nimbus Project. The changes described here are made to the open-source Dawn
++(BSD-3-Clause, see LICENSE) for the Nimbus runtime.
++
++Two features, both Vulkan and OpenGL / OpenGL ES only:
++
++- `nimbus-dynamic-render-state`: `RenderPassEncoder::NimbusSetPrimitiveState(topology, frontFace,
++  cullMode)`, `NimbusSetDepthState(depthCompare, depthWriteEnabled)` and
++  `NimbusSetStencilState(front, back, readMask, writeMask)`.
++  Vulkan: needs `VK_EXT_extended_dynamic_state` and the toggle `vulkan_use_extended_dynamic_state`.
++- `nimbus-dynamic-blend-state`: `RenderPassEncoder::NimbusSetColorTargetState(colorAttachment, writeMask,
++  blend)` (`blend == nullptr`, the default, turns blending off).
++  Vulkan: needs `extendedDynamicState3ColorBlendEnable`, `...ColorBlendEquation` and
++  `...ColorWriteMask` of `VK_EXT_extended_dynamic_state3`.
++
++Rules:
++
++- A state group set by one of these calls replaces the value of the bound pipeline and of every
++  pipeline bound later, until the end of the render pass. Groups never set in the pass keep coming
++  from the pipelines. The groups are: primitive (topology, front face, cull mode), depth, stencil
++  (test, operations, both masks) and each color attachment (blend enable, equation, write mask).
++- The topology must be of the same class (point, line, triangle) as the topology of the pipelines it
++  is used with. Primitive restart stays that of each pipeline's own topology: a pipeline created with
++  a list topology draws lists and strips, its strips without primitive restart. A pipeline created
++  with a strip topology (primitive restart on) only draws strips: Vulkan does not allow primitive
++  restart with a list topology. Both rules are validated at each draw.
++- The stencil test is on when any face has a compare other than Always or an operation other than
++  Keep (the rule of the pipeline descriptor). The depth test is off for Always without depth write.
++- The caller only enables color components, and only uses second-source blend factors, that the
++  fragment shader of its pipelines provides.
++- Not available in render bundles.
++
++Vulkan cache keys: with the extended-dynamic-state toggle the stencil compare and write masks are dynamic
++too (core Vulkan 1.0 dynamic state; static, as upstream, without the toggle). With the
++toggle, topology within its class, cull mode, front face, depth test / write / compare, stencil test
++and stencil operations are dynamic; with `nimbus-dynamic-blend-state` so are blend enable, blend
++equation and color write mask. Every dynamic state is reset to a constant in the create info, so
++pipelines that differ only by such state share one `VkPipeline` cache entry.
++
++Also fixed (upstream, extended dynamic state toggle): the device enabled the
++`VK_EXT_extended_dynamic_state` feature under the dynamic-rendering toggle instead of its own toggle;
++and strip pipelines were created with the list topology of their class while primitive restart was
++on, which is invalid without `primitiveTopologyListRestart` (the create info now keeps the
++pipeline's own topology).
++
++Driver note (ARM Mali r40p0, Mali-G57, measured 2026-11-10 with `tests/dawn_nimbus2`): that driver only
++takes new dynamic stencil masks up when the stencil test enable / stencil op state is set AFTER them. A
++mask change alone, or masks sent after the ops, kept the old masks (the stencil reference was not
++affected). The Vulkan backend therefore always sends the masks first and the test enable + ops after
++them, and sends the enable + ops again whenever a pipeline bind changes a mask. The order of dynamic
++state commands has no meaning in Vulkan, so other drivers are unaffected.
+diff --git a/src/dawn/dawn.json b/src/dawn/dawn.json
+index 8fcf1e0..3e04f25 100644
+--- a/src/dawn/dawn.json
++++ b/src/dawn/dawn.json
+@@ -2551,7 +2551,9 @@
+             {"value": 62, "name": "opaque y cb cr android for external texture", "tags": ["dawn"]},
+             {"value": 63, "name": "unorm16 filterable", "tags": ["dawn"]},
+             {"value": 64, "name": "render pass render area", "tags": ["dawn"]},
+-            {"value": 65, "name": "adapter properties drm", "tags": ["dawn", "native"]}
++            {"value": 65, "name": "adapter properties drm", "tags": ["dawn", "native"]},
++            {"value": 66, "name": "nimbus dynamic render state", "tags": ["dawn"]},
++            {"value": 67, "name": "nimbus dynamic blend state", "tags": ["dawn"]}
+         ]
+     },
+     "filter mode": {
+@@ -3462,6 +3464,42 @@
+                     {"name": "color", "type": "color", "annotation": "const*"}
+                 ]
+             },
++            {
++                "name": "nimbus set primitive state",
++                "tags": ["dawn"],
++                "args": [
++                    {"name": "topology", "type": "primitive topology"},
++                    {"name": "front face", "type": "front face"},
++                    {"name": "cull mode", "type": "cull mode"}
++                ]
++            },
++            {
++                "name": "nimbus set depth state",
++                "tags": ["dawn"],
++                "args": [
++                    {"name": "depth compare", "type": "compare function"},
++                    {"name": "depth write enabled", "type": "optional bool"}
++                ]
++            },
++            {
++                "name": "nimbus set stencil state",
++                "tags": ["dawn"],
++                "args": [
++                    {"name": "front", "type": "stencil face state", "annotation": "const*"},
++                    {"name": "back", "type": "stencil face state", "annotation": "const*"},
++                    {"name": "read mask", "type": "uint32_t"},
++                    {"name": "write mask", "type": "uint32_t"}
++                ]
++            },
++            {
++                "name": "nimbus set color target state",
++                "tags": ["dawn"],
++                "args": [
++                    {"name": "color attachment", "type": "uint32_t"},
++                    {"name": "write mask", "type": "color write mask"},
++                    {"name": "blend", "type": "blend state", "annotation": "const*", "optional": true}
++                ]
++            },
+             {
+                 "name": "set viewport",
+                 "args": [
+diff --git a/src/dawn/native/CommandBufferStateTracker.cpp b/src/dawn/native/CommandBufferStateTracker.cpp
+index 33a09e8..8a73f85 100644
+--- a/src/dawn/native/CommandBufferStateTracker.cpp
++++ b/src/dawn/native/CommandBufferStateTracker.cpp
+@@ -358,13 +358,57 @@ MaybeError CommandBufferStateTracker::ValidateCanDispatch() {
+ }
+ 
+ MaybeError CommandBufferStateTracker::ValidateCanDraw() {
++    DAWN_TRY(ValidateNimbusTopology());
+     return ValidateOperation(kDrawAspects);
+ }
+ 
+ MaybeError CommandBufferStateTracker::ValidateCanDrawIndexed() {
++    DAWN_TRY(ValidateNimbusTopology());
+     return ValidateOperation(kDrawIndexedAspects);
+ }
+ 
++void CommandBufferStateTracker::SetNimbusTopology(wgpu::PrimitiveTopology topology) {
++    mNimbusTopology = topology;
++}
++
++// Nimbus: a topology set on the pass must be of the class (point, line, triangle) of the bound
++// pipeline's own topology: Vulkan's dynamic topology cannot leave the class. And a pipeline created
++// with a strip topology has primitive restart on, which cannot be used with a list topology, so
++// such a pipeline only draws strips. (A pipeline created with a list topology draws lists and
++// strips; its strips have no primitive restart.)
++MaybeError CommandBufferStateTracker::ValidateNimbusTopology() const {
++    if (!mNimbusTopology.has_value() || mLastPipeline == nullptr) {
++        return {};
++    }
++    auto topologyClass = [](wgpu::PrimitiveTopology topology) {
++        switch (topology) {
++            case wgpu::PrimitiveTopology::PointList:
++                return 0;
++            case wgpu::PrimitiveTopology::LineList:
++            case wgpu::PrimitiveTopology::LineStrip:
++                return 1;
++            default:
++                return 2;
++        }
++    };
++    auto isStrip = [](wgpu::PrimitiveTopology topology) {
++        return topology == wgpu::PrimitiveTopology::LineStrip ||
++               topology == wgpu::PrimitiveTopology::TriangleStrip;
++    };
++    const wgpu::PrimitiveTopology own = GetRenderPipeline()->GetPrimitiveTopology();
++    const wgpu::PrimitiveTopology set = *mNimbusTopology;
++    DAWN_INVALID_IF(topologyClass(own) != topologyClass(set),
++                    "The topology set on the render pass (%s) is not of the same class (point, "
++                    "line, triangle) as the topology (%s) of %s.",
++                    set, own, GetRenderPipeline());
++    DAWN_INVALID_IF(isStrip(own) && !isStrip(set),
++                    "%s was created with a strip topology (%s, primitive restart on) and cannot "
++                    "draw the list topology (%s) set on the render pass. Create the pipeline with "
++                    "the list topology of the class.",
++                    GetRenderPipeline(), own, set);
++    return {};
++}
++
+ MaybeError CommandBufferStateTracker::ValidateNoDifferentTextureViewsOnSameTexture() {
+     // TODO(dawn:1855): Look into optimizations as flat_hash_map does many allocations
+     absl::flat_hash_map<const TextureBase*, VectorOfTextureViews> textureToViews;
+diff --git a/src/dawn/native/CommandBufferStateTracker.h b/src/dawn/native/CommandBufferStateTracker.h
+index 29263d4..250a7fe 100644
+--- a/src/dawn/native/CommandBufferStateTracker.h
++++ b/src/dawn/native/CommandBufferStateTracker.h
+@@ -28,6 +28,7 @@
+ #ifndef SRC_DAWN_NATIVE_COMMANDBUFFERSTATETRACKER_H_
+ #define SRC_DAWN_NATIVE_COMMANDBUFFERSTATETRACKER_H_
+ 
++#include <optional>
+ #include <vector>
+ 
+ #include "partition_alloc/pointers/raw_ptr_exclusion.h"
+@@ -63,6 +64,9 @@ class CommandBufferStateTracker {
+     // State-modifying methods
+     void SetComputePipeline(ComputePipelineBase* pipeline);
+     void SetRenderPipeline(RenderPipelineBase* pipeline);
++    // Nimbus: the topology set on the render pass (NimbusSetPrimitiveState). It replaces the
++    // pipelines' topology until the end of the pass, so draws are validated against it.
++    void SetNimbusTopology(wgpu::PrimitiveTopology topology);
+     void UnsetBindGroup(BindGroupIndex index);
+     void SetBindGroup(BindGroupIndex index,
+                       BindGroupBase* bindgroup,
+@@ -96,6 +100,7 @@ class CommandBufferStateTracker {
+ 
+   private:
+     MaybeError ValidateOperation(ValidationAspects requiredAspects);
++    MaybeError ValidateNimbusTopology() const;
+     void RecomputeLazyAspects(ValidationAspects aspects);
+     MaybeError CheckMissingAspects(ValidationAspects aspects);
+ 
+@@ -123,6 +128,8 @@ class CommandBufferStateTracker {
+     RAW_PTR_EXCLUSION const RequiredBufferSizes* mMinBufferSizes = nullptr;
+ 
+     ImmediateMask mImmediateDataMask;
++
++    std::optional<wgpu::PrimitiveTopology> mNimbusTopology;
+ };
+ 
+ }  // namespace dawn::native
+diff --git a/src/dawn/native/Commands.cpp b/src/dawn/native/Commands.cpp
+index 0f8a231..83b9f9f 100644
+--- a/src/dawn/native/Commands.cpp
++++ b/src/dawn/native/Commands.cpp
+@@ -210,6 +210,26 @@ void FreeCommands(CommandIterator* commands) {
+                 cmd->~SetBlendConstantCmd();
+                 break;
+             }
++            case Command::NimbusSetPrimitiveState: {
++                auto* cmd = commands->NextCommand<NimbusSetPrimitiveStateCmd>();
++                cmd->~NimbusSetPrimitiveStateCmd();
++                break;
++            }
++            case Command::NimbusSetDepthState: {
++                auto* cmd = commands->NextCommand<NimbusSetDepthStateCmd>();
++                cmd->~NimbusSetDepthStateCmd();
++                break;
++            }
++            case Command::NimbusSetStencilState: {
++                auto* cmd = commands->NextCommand<NimbusSetStencilStateCmd>();
++                cmd->~NimbusSetStencilStateCmd();
++                break;
++            }
++            case Command::NimbusSetColorTargetState: {
++                auto* cmd = commands->NextCommand<NimbusSetColorTargetStateCmd>();
++                cmd->~NimbusSetColorTargetStateCmd();
++                break;
++            }
+             case Command::SetBindGroup: {
+                 SetBindGroupCmd* cmd = commands->NextCommand<SetBindGroupCmd>();
+                 if (cmd->dynamicOffsetCount > 0) {
+@@ -391,6 +411,22 @@ void SkipCommand(CommandIterator* commands, Command type) {
+             commands->NextCommand<SetBlendConstantCmd>();
+             break;
+ 
++        case Command::NimbusSetPrimitiveState:
++            commands->NextCommand<NimbusSetPrimitiveStateCmd>();
++            break;
++
++        case Command::NimbusSetDepthState:
++            commands->NextCommand<NimbusSetDepthStateCmd>();
++            break;
++
++        case Command::NimbusSetStencilState:
++            commands->NextCommand<NimbusSetStencilStateCmd>();
++            break;
++
++        case Command::NimbusSetColorTargetState:
++            commands->NextCommand<NimbusSetColorTargetStateCmd>();
++            break;
++
+         case Command::SetBindGroup: {
+             SetBindGroupCmd* cmd = commands->NextCommand<SetBindGroupCmd>();
+             if (cmd->dynamicOffsetCount > 0) {
+diff --git a/src/dawn/native/Commands.h b/src/dawn/native/Commands.h
+index 34f5264..10db2c7 100644
+--- a/src/dawn/native/Commands.h
++++ b/src/dawn/native/Commands.h
+@@ -90,6 +90,11 @@ enum class Command {
+     SetResourceTable,
+     WriteBuffer,
+     WriteTimestamp,
++    // Nimbus dynamic render state (features NimbusDynamicRenderState, NimbusDynamicBlendState).
++    NimbusSetPrimitiveState,
++    NimbusSetDepthState,
++    NimbusSetStencilState,
++    NimbusSetColorTargetState,
+ };
+ 
+ struct TimestampWrites {
+@@ -405,6 +410,39 @@ struct SetBlendConstantCmd {
+     Color color = {};
+ };
+ 
++// Nimbus dynamic render state. A state set by one of these commands replaces the value of the
++// bound pipeline, and of every pipeline bound later, until the end of the render pass. States that
++// were never set in the pass keep coming from the pipelines. All values are stored with the
++// frontend defaults already applied (no Undefined).
++struct NimbusSetPrimitiveStateCmd {
++    // Must be of the same class (point, line or triangle) as the topology of the pipelines it is
++    // used with. Primitive restart stays that of each pipeline's own topology.
++    wgpu::PrimitiveTopology topology = wgpu::PrimitiveTopology::TriangleList;
++    wgpu::FrontFace frontFace = wgpu::FrontFace::CCW;
++    wgpu::CullMode cullMode = wgpu::CullMode::None;
++};
++
++struct NimbusSetDepthStateCmd {
++    wgpu::CompareFunction depthCompare = wgpu::CompareFunction::Always;
++    bool depthWriteEnabled = false;
++};
++
++struct NimbusSetStencilStateCmd {
++    StencilFaceState front = {};
++    StencilFaceState back = {};
++    uint32_t readMask = 0xFFFFFFFF;
++    uint32_t writeMask = 0xFFFFFFFF;
++    // Same rule as RenderPipelineBase::UsesStencil().
++    bool stencilTestEnabled = false;
++};
++
++struct NimbusSetColorTargetStateCmd {
++    ColorAttachmentIndex colorAttachment = ColorAttachmentIndex(uint8_t(0));
++    bool blendEnabled = false;
++    BlendState blend = {};
++    wgpu::ColorWriteMask writeMask = wgpu::ColorWriteMask::All;
++};
++
+ struct SetBindGroupCmd {
+     SetBindGroupCmd();
+     ~SetBindGroupCmd();
+diff --git a/src/dawn/native/Features.cpp b/src/dawn/native/Features.cpp
+index 5d877f0..09ba7b8 100644
+--- a/src/dawn/native/Features.cpp
++++ b/src/dawn/native/Features.cpp
+@@ -473,6 +473,19 @@ static constexpr FeatureEnumAndInfo kFeatureInfo[] = {
+       "https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/"
+       "render_pass_render_area.md",
+       FeatureInfo::FeatureState::Experimental}},
++    {Feature::NimbusDynamicRenderState,
++     {"Nimbus: fixed-function render state can be set on the render pass encoder "
++      "(NimbusSetPrimitiveState, NimbusSetDepthState, NimbusSetStencilState). A state set this way "
++      "replaces the bound pipelines' own value until the end of the pass, so pipelines that differ "
++      "only by such state need not be created.",
++      "nimbus2 (docs/dawn/features/nimbus_dynamic_render_state.md)",
++      FeatureInfo::FeatureState::Stable}},
++    {Feature::NimbusDynamicBlendState,
++     {"Nimbus: blend enable, blend equation and color write mask can be set per color attachment on "
++      "the render pass encoder (NimbusSetColorTargetState). Vulkan: needs "
++      "VK_EXT_extended_dynamic_state3.",
++      "nimbus2 (docs/dawn/features/nimbus_dynamic_render_state.md)",
++      FeatureInfo::FeatureState::Stable}},
+ 
+     // Comment to separate the } so it is clearer what to copy-paste to add a feature.
+ };
+diff --git a/src/dawn/native/RenderPassEncoder.cpp b/src/dawn/native/RenderPassEncoder.cpp
+index aacbeaa..c3a66d3 100644
+--- a/src/dawn/native/RenderPassEncoder.cpp
++++ b/src/dawn/native/RenderPassEncoder.cpp
+@@ -34,6 +34,7 @@
+ #include <utility>
+ 
+ #include "dawn/native/ObjectType_autogen.h"
++#include "dawn/native/ValidationUtils_autogen.h"
+ #include "src/dawn/native/Adapter.h"
+ #include "src/dawn/native/ChainUtils.h"
+ #include "src/dawn/native/CommandEncoder.h"
+@@ -222,6 +223,239 @@ void RenderPassEncoder::APISetBlendConstant(const Color* color) {
+         "encoding %s.SetBlendConstant(%s).", this, color);
+ }
+ 
++// Nimbus dynamic render state ---------------------------------------------------------------------
++namespace {
++
++MaybeError ValidateNimbusFeature(DeviceBase* device, Feature feature) {
++    // Checked even when validation is disabled: a backend without the feature has no code for
++    // these commands.
++    DAWN_INVALID_IF(!device->HasFeature(feature), "The %s feature is not enabled.", ToAPI(feature));
++    return {};
++}
++
++StencilFaceState NimbusStencilFaceWithDefaults(const StencilFaceState* in) {
++    StencilFaceState face = {};
++    if (in != nullptr) {
++        face = *in;
++    }
++    if (face.compare == wgpu::CompareFunction::Undefined) {
++        face.compare = wgpu::CompareFunction::Always;
++    }
++    if (face.failOp == wgpu::StencilOperation::Undefined) {
++        face.failOp = wgpu::StencilOperation::Keep;
++    }
++    if (face.depthFailOp == wgpu::StencilOperation::Undefined) {
++        face.depthFailOp = wgpu::StencilOperation::Keep;
++    }
++    if (face.passOp == wgpu::StencilOperation::Undefined) {
++        face.passOp = wgpu::StencilOperation::Keep;
++    }
++    return face;
++}
++
++bool NimbusStencilFaceIsUsed(const StencilFaceState& face) {
++    return face.compare != wgpu::CompareFunction::Always ||
++           face.failOp != wgpu::StencilOperation::Keep ||
++           face.depthFailOp != wgpu::StencilOperation::Keep ||
++           face.passOp != wgpu::StencilOperation::Keep;
++}
++
++bool NimbusStencilFaceWrites(const StencilFaceState& face) {
++    return face.failOp != wgpu::StencilOperation::Keep ||
++           face.depthFailOp != wgpu::StencilOperation::Keep ||
++           face.passOp != wgpu::StencilOperation::Keep;
++}
++
++BlendComponent NimbusBlendComponentWithDefaults(BlendComponent component) {
++    if (component.operation == wgpu::BlendOperation::Undefined) {
++        component.operation = wgpu::BlendOperation::Add;
++    }
++    if (component.srcFactor == wgpu::BlendFactor::Undefined) {
++        component.srcFactor = wgpu::BlendFactor::One;
++    }
++    if (component.dstFactor == wgpu::BlendFactor::Undefined) {
++        component.dstFactor = wgpu::BlendFactor::Zero;
++    }
++    return component;
++}
++
++bool NimbusIsSrc1(wgpu::BlendFactor factor) {
++    return factor == wgpu::BlendFactor::Src1 || factor == wgpu::BlendFactor::OneMinusSrc1 ||
++           factor == wgpu::BlendFactor::Src1Alpha || factor == wgpu::BlendFactor::OneMinusSrc1Alpha;
++}
++
++MaybeError ValidateNimbusBlendComponent(const BlendComponent& component, bool dualSource) {
++    DAWN_TRY(ValidateBlendOperation(component.operation));
++    DAWN_TRY(ValidateBlendFactor(component.srcFactor));
++    DAWN_TRY(ValidateBlendFactor(component.dstFactor));
++    DAWN_INVALID_IF(
++        !dualSource && (NimbusIsSrc1(component.srcFactor) || NimbusIsSrc1(component.dstFactor)),
++        "A blend factor (%s, %s) uses the second source while dualSourceBlending is not enabled.",
++        component.srcFactor, component.dstFactor);
++    DAWN_INVALID_IF((component.operation == wgpu::BlendOperation::Min ||
++                     component.operation == wgpu::BlendOperation::Max) &&
++                        (component.srcFactor != wgpu::BlendFactor::One ||
++                         component.dstFactor != wgpu::BlendFactor::One),
++                    "Blend factors (%s, %s) are not One with the blend operation %s.",
++                    component.srcFactor, component.dstFactor, component.operation);
++    return {};
++}
++
++}  // anonymous namespace
++
++void RenderPassEncoder::APINimbusSetPrimitiveState(wgpu::PrimitiveTopology topology,
++                                                   wgpu::FrontFace frontFace,
++                                                   wgpu::CullMode cullMode) {
++    mEncodingContext->TryEncode(
++        this,
++        [&](CommandAllocator* allocator) -> MaybeError {
++            DAWN_TRY(ValidateNimbusFeature(GetDevice(), Feature::NimbusDynamicRenderState));
++            if (IsValidationEnabled()) {
++                DAWN_TRY(ValidatePrimitiveTopology(topology));
++                DAWN_TRY(ValidateFrontFace(frontFace));
++                DAWN_TRY(ValidateCullMode(cullMode));
++            }
++            NimbusSetPrimitiveStateCmd* cmd = allocator->Allocate<NimbusSetPrimitiveStateCmd>(
++                Command::NimbusSetPrimitiveState);
++            cmd->topology = topology == wgpu::PrimitiveTopology::Undefined
++                                ? wgpu::PrimitiveTopology::TriangleList
++                                : topology;
++            cmd->frontFace = frontFace == wgpu::FrontFace::Undefined ? wgpu::FrontFace::CCW
++                                                                      : frontFace;
++            cmd->cullMode =
++                cullMode == wgpu::CullMode::Undefined ? wgpu::CullMode::None : cullMode;
++            // Draws are validated against the topology in effect (class and strip rules).
++            mCommandBufferState.SetNimbusTopology(cmd->topology);
++            return {};
++        },
++        "encoding %s.NimbusSetPrimitiveState(%s, %s, %s).", this, topology, frontFace, cullMode);
++}
++
++void RenderPassEncoder::APINimbusSetDepthState(wgpu::CompareFunction depthCompare,
++                                               wgpu::OptionalBool depthWriteEnabled) {
++    mEncodingContext->TryEncode(
++        this,
++        [&](CommandAllocator* allocator) -> MaybeError {
++            DAWN_TRY(ValidateNimbusFeature(GetDevice(), Feature::NimbusDynamicRenderState));
++            const AttachmentState* attachments = GetAttachmentState();
++            bool hasDepth = attachments->HasDepthStencilAttachment() &&
++                            GetDevice()
++                                ->GetValidInternalFormat(attachments->GetDepthStencilFormat())
++                                .HasDepth();
++            bool write = depthWriteEnabled == wgpu::OptionalBool::True;
++            if (IsValidationEnabled()) {
++                DAWN_TRY(ValidateCompareFunction(depthCompare));
++                DAWN_INVALID_IF(write && !hasDepth,
++                                "Depth writes are enabled but the render pass has no depth "
++                                "attachment.");
++                DAWN_INVALID_IF(write && IsDepthReadOnly(),
++                                "Depth writes are enabled but the depth attachment of the render "
++                                "pass is read-only.");
++            }
++            NimbusSetDepthStateCmd* cmd =
++                allocator->Allocate<NimbusSetDepthStateCmd>(Command::NimbusSetDepthState);
++            // Same reification as RenderPipelineBase: no depth aspect means no depth test.
++            cmd->depthCompare =
++                (!hasDepth || depthCompare == wgpu::CompareFunction::Undefined)
++                    ? wgpu::CompareFunction::Always
++                    : depthCompare;
++            cmd->depthWriteEnabled = hasDepth && write;
++            return {};
++        },
++        "encoding %s.NimbusSetDepthState(%s, %s).", this, depthCompare, depthWriteEnabled);
++}
++
++void RenderPassEncoder::APINimbusSetStencilState(const StencilFaceState* front,
++                                                 const StencilFaceState* back,
++                                                 uint32_t readMask,
++                                                 uint32_t writeMask) {
++    mEncodingContext->TryEncode(
++        this,
++        [&](CommandAllocator* allocator) -> MaybeError {
++            DAWN_TRY(ValidateNimbusFeature(GetDevice(), Feature::NimbusDynamicRenderState));
++            StencilFaceState frontState = NimbusStencilFaceWithDefaults(front);
++            StencilFaceState backState = NimbusStencilFaceWithDefaults(back);
++            bool used = NimbusStencilFaceIsUsed(frontState) || NimbusStencilFaceIsUsed(backState);
++            const AttachmentState* attachments = GetAttachmentState();
++            bool hasStencil = attachments->HasDepthStencilAttachment() &&
++                              GetDevice()
++                                  ->GetValidInternalFormat(attachments->GetDepthStencilFormat())
++                                  .HasStencil();
++            if (IsValidationEnabled()) {
++                for (const StencilFaceState* face : {&frontState, &backState}) {
++                    DAWN_TRY(ValidateCompareFunction(face->compare));
++                    DAWN_TRY(ValidateStencilOperation(face->failOp));
++                    DAWN_TRY(ValidateStencilOperation(face->depthFailOp));
++                    DAWN_TRY(ValidateStencilOperation(face->passOp));
++                }
++                DAWN_INVALID_IF(used && !hasStencil,
++                                "The stencil test is used but the render pass has no stencil "
++                                "attachment.");
++                DAWN_INVALID_IF(
++                    IsStencilReadOnly() && writeMask != 0 &&
++                        (NimbusStencilFaceWrites(frontState) || NimbusStencilFaceWrites(backState)),
++                    "The stencil state writes but the stencil attachment of the render pass is "
++                    "read-only.");
++            }
++            NimbusSetStencilStateCmd* cmd =
++                allocator->Allocate<NimbusSetStencilStateCmd>(Command::NimbusSetStencilState);
++            cmd->front = frontState;
++            cmd->back = backState;
++            cmd->readMask = readMask;
++            cmd->writeMask = writeMask;
++            cmd->stencilTestEnabled = used && hasStencil;
++            return {};
++        },
++        "encoding %s.NimbusSetStencilState(readMask %u, writeMask %u).", this, readMask,
++        writeMask);
++}
++
++void RenderPassEncoder::APINimbusSetColorTargetState(uint32_t colorAttachment,
++                                                     wgpu::ColorWriteMask writeMask,
++                                                     const BlendState* blend) {
++    mEncodingContext->TryEncode(
++        this,
++        [&](CommandAllocator* allocator) -> MaybeError {
++            DAWN_TRY(ValidateNimbusFeature(GetDevice(), Feature::NimbusDynamicBlendState));
++            // Checked even when validation is disabled: the index addresses fixed-size arrays.
++            DAWN_INVALID_IF(colorAttachment >= kMaxColorAttachments,
++                            "Color attachment index (%u) is not less than the maximum (%u).",
++                            colorAttachment, uint32_t(kMaxColorAttachments));
++            ColorAttachmentIndex index(static_cast<uint8_t>(colorAttachment));
++            const AttachmentState* attachments = GetAttachmentState();
++            DAWN_INVALID_IF(!attachments->GetColorAttachmentsMask()[index],
++                            "The render pass has no color attachment %u.", colorAttachment);
++
++            BlendState blendState = {};
++            if (blend != nullptr) {
++                blendState.color = NimbusBlendComponentWithDefaults(blend->color);
++                blendState.alpha = NimbusBlendComponentWithDefaults(blend->alpha);
++            }
++            if (IsValidationEnabled()) {
++                DAWN_TRY(ValidateColorWriteMask(writeMask));
++                if (blend != nullptr) {
++                    bool dualSource = GetDevice()->HasFeature(Feature::DualSourceBlending);
++                    DAWN_TRY(ValidateNimbusBlendComponent(blendState.color, dualSource));
++                    DAWN_TRY(ValidateNimbusBlendComponent(blendState.alpha, dualSource));
++                    const Format& format = GetDevice()->GetValidInternalFormat(
++                        attachments->GetColorAttachmentFormat(index));
++                    DAWN_INVALID_IF(!format.IsBlendable(),
++                                    "Blending is enabled but the format (%s) of color attachment "
++                                    "%u is not blendable.",
++                                    format.format, colorAttachment);
++                }
++            }
++            NimbusSetColorTargetStateCmd* cmd = allocator->Allocate<NimbusSetColorTargetStateCmd>(
++                Command::NimbusSetColorTargetState);
++            cmd->colorAttachment = index;
++            cmd->blendEnabled = blend != nullptr;
++            cmd->blend = blendState;
++            cmd->writeMask = writeMask;
++            return {};
++        },
++        "encoding %s.NimbusSetColorTargetState(%u, %s).", this, colorAttachment, writeMask);
++}
++
+ void RenderPassEncoder::APISetViewport(float x,
+                                        float y,
+                                        float width,
+diff --git a/src/dawn/native/RenderPassEncoder.h b/src/dawn/native/RenderPassEncoder.h
+index 6f8daf9..2767824 100644
+--- a/src/dawn/native/RenderPassEncoder.h
++++ b/src/dawn/native/RenderPassEncoder.h
+@@ -64,6 +64,21 @@ class RenderPassEncoder final : public RenderEncoderBase {
+ 
+     void APISetStencilReference(uint32_t reference);
+     void APISetBlendConstant(const Color* color);
++
++    // Nimbus dynamic render state (features NimbusDynamicRenderState, NimbusDynamicBlendState).
++    // A state set here replaces the bound pipelines' own value until the end of the pass.
++    void APINimbusSetPrimitiveState(wgpu::PrimitiveTopology topology,
++                                    wgpu::FrontFace frontFace,
++                                    wgpu::CullMode cullMode);
++    void APINimbusSetDepthState(wgpu::CompareFunction depthCompare,
++                                wgpu::OptionalBool depthWriteEnabled);
++    void APINimbusSetStencilState(const StencilFaceState* front,
++                                  const StencilFaceState* back,
++                                  uint32_t readMask,
++                                  uint32_t writeMask);
++    void APINimbusSetColorTargetState(uint32_t colorAttachment,
++                                      wgpu::ColorWriteMask writeMask,
++                                      const BlendState* blend);
+     void APISetViewport(float x,
+                         float y,
+                         float width,
+diff --git a/src/dawn/native/opengl/CommandBufferGL.cpp b/src/dawn/native/opengl/CommandBufferGL.cpp
+index 57a9444..d92c4c5 100644
+--- a/src/dawn/native/opengl/CommandBufferGL.cpp
++++ b/src/dawn/native/opengl/CommandBufferGL.cpp
+@@ -1435,6 +1435,17 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+     BindGroupTracker bindGroupTracker = {};
+     ImmediateTracker<RenderImmediatesTracker> immediates = {};
+ 
++    // Nimbus: render state set on the render pass encoder in this pass (NimbusSet*State).
++    NimbusDynamicState nimbusState;
++    const bool nimbusIndexedDrawBuffers =
++        !GetDevice()->IsToggleEnabled(Toggle::DisableIndexedDrawBuffers);
++    // The topology of the draws: the one set on the pass if any, else the pipeline's. Primitive
++    // restart keeps following the pipeline's own topology, as on Vulkan.
++    auto NimbusDrawTopology = [&]() -> GLenum {
++        return nimbusState.hasPrimitive ? NimbusGLPrimitiveTopology(nimbusState.primitive.topology)
++                                        : lastPipeline->GetGLPrimitiveTopology();
++    };
++
+     auto DoRenderBundleCommand = [&](CommandIterator* iter, Command type) -> MaybeError {
+         switch (type) {
+             case Command::Draw: {
+@@ -1445,7 +1456,7 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 immediates.SetFirstVertex(0);
+                 immediates.SetFirstInstance(draw->firstInstance);
+                 DAWN_TRY(immediates.Apply(gl));
+-                DAWN_GL_TRY(gl, DrawArraysInstanced(lastPipeline->GetGLPrimitiveTopology(),
++                DAWN_GL_TRY(gl, DrawArraysInstanced(NimbusDrawTopology(),
+                                                     draw->firstVertex, draw->vertexCount,
+                                                     draw->instanceCount));
+                 break;
+@@ -1468,7 +1479,7 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 immediates.SetFirstInstance(draw->firstInstance);
+                 DAWN_TRY(immediates.Apply(gl));
+                 DAWN_GL_TRY(gl, DrawElementsInstanced(
+-                                    topology, draw->indexCount, indexBufferFormat,
++                                    NimbusDrawTopology(), draw->indexCount, indexBufferFormat,
+                                     reinterpret_cast<void*>(draw->firstIndex * indexFormatSize +
+                                                             indexBufferBaseOffset),
+                                     draw->instanceCount));
+@@ -1490,7 +1501,7 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 DAWN_ASSERT(indirectBuffer != nullptr);
+ 
+                 DAWN_GL_TRY(gl, BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirectBuffer->GetHandle()));
+-                DAWN_GL_TRY(gl, DrawArraysIndirect(lastPipeline->GetGLPrimitiveTopology(),
++                DAWN_GL_TRY(gl, DrawArraysIndirect(NimbusDrawTopology(),
+                                                    reinterpret_cast<void*>(static_cast<intptr_t>(
+                                                        validatedDraw.indirectOffset))));
+                 indirectBuffer->TrackUsage();
+@@ -1520,7 +1531,7 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 }
+ 
+                 DAWN_GL_TRY(gl, BindBuffer(GL_DRAW_INDIRECT_BUFFER, indirectBuffer->GetHandle()));
+-                DAWN_GL_TRY(gl, DrawElementsIndirect(topology, indexBufferFormat,
++                DAWN_GL_TRY(gl, DrawElementsIndirect(NimbusDrawTopology(), indexBufferFormat,
+                                                      reinterpret_cast<void*>(static_cast<intptr_t>(
+                                                          validatedDraw.indirectOffset))));
+                 indirectBuffer->TrackUsage();
+@@ -1540,6 +1551,9 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 SetRenderPipelineCmd* cmd = iter->NextCommand<SetRenderPipelineCmd>();
+                 lastPipeline = ToBackend(cmd->pipeline).Get();
+                 DAWN_TRY(lastPipeline->ApplyNow(gl, persistentPipelineState));
++                // Nimbus: ApplyNow set the pipeline's own values; put back what the pass set.
++                DAWN_TRY(NimbusApplyAll(gl, &persistentPipelineState, nimbusIndexedDrawBuffers,
++                                        nimbusState));
+ 
+                 vertexStateBufferBindingTracker.OnSetPipeline(lastPipeline);
+                 bindGroupTracker.OnSetPipeline(lastPipeline);
+@@ -1611,6 +1625,40 @@ MaybeError CommandBuffer::ExecuteRenderPass(BeginRenderPassCmd* renderPass,
+                 break;
+             }
+ 
++            // Nimbus dynamic render state: applied now and recorded, so that it is applied again
++            // after every later pipeline bind of this pass.
++            case Command::NimbusSetPrimitiveState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetPrimitiveStateCmd>();
++                nimbusState.hasPrimitive = true;
++                nimbusState.primitive = *cmd;
++                DAWN_TRY(NimbusApplyPrimitiveState(gl, *cmd));
++                break;
++            }
++
++            case Command::NimbusSetDepthState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetDepthStateCmd>();
++                nimbusState.hasDepth = true;
++                nimbusState.depth = *cmd;
++                DAWN_TRY(NimbusApplyDepthState(gl, *cmd));
++                break;
++            }
++
++            case Command::NimbusSetStencilState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetStencilStateCmd>();
++                nimbusState.hasStencil = true;
++                nimbusState.stencil = *cmd;
++                DAWN_TRY(NimbusApplyStencilState(gl, &persistentPipelineState, *cmd));
++                break;
++            }
++
++            case Command::NimbusSetColorTargetState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetColorTargetStateCmd>();
++                nimbusState.colorTargets.set(cmd->colorAttachment);
++                nimbusState.colorTarget[cmd->colorAttachment] = *cmd;
++                DAWN_TRY(NimbusApplyColorTargetState(gl, nimbusIndexedDrawBuffers, *cmd));
++                break;
++            }
++
+             case Command::SetViewport: {
+                 SetViewportCmd* cmd = mCommands.NextCommand<SetViewportCmd>();
+                 if (gl.IsAtLeastGL(4, 1)) {
+diff --git a/src/dawn/native/opengl/PhysicalDeviceGL.cpp b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+index b6a4f55..d039c51 100644
+--- a/src/dawn/native/opengl/PhysicalDeviceGL.cpp
++++ b/src/dawn/native/opengl/PhysicalDeviceGL.cpp
+@@ -291,6 +291,12 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
+         EnableFeature(Feature::DualSourceBlending);
+     }
+ 
++    // Nimbus: GL fixed-function state is dynamic by nature, so both features are always there.
++    // Without indexed draw buffers (Toggle::DisableIndexedDrawBuffers) NimbusSetColorTargetState
++    // sets the one blend state GL has for all color buffers.
++    EnableFeature(Feature::NimbusDynamicRenderState);
++    EnableFeature(Feature::NimbusDynamicBlendState);
++
+     // Unorm16TextureFormats
+     if (mFunctions.IsGLExtensionSupported("GL_EXT_texture_norm16")) {
+         EnableFeature(Feature::Unorm16TextureFormats);
+diff --git a/src/dawn/native/opengl/RenderPipelineGL.cpp b/src/dawn/native/opengl/RenderPipelineGL.cpp
+index d166c56..37efbc9 100644
+--- a/src/dawn/native/opengl/RenderPipelineGL.cpp
++++ b/src/dawn/native/opengl/RenderPipelineGL.cpp
+@@ -440,4 +440,81 @@ MaybeError RenderPipeline::ApplyDepthStencilState(
+     return {};
+ }
+ 
++// Nimbus dynamic render state ---------------------------------------------------------------------
++
++GLenum NimbusGLPrimitiveTopology(wgpu::PrimitiveTopology topology) {
++    return GLPrimitiveTopology(topology);
++}
++
++MaybeError NimbusApplyPrimitiveState(const OpenGLFunctions& gl,
++                                     const NimbusSetPrimitiveStateCmd& cmd) {
++    // The topology is used by the draw calls themselves (see CommandBufferGL.cpp).
++    return ApplyFrontFaceAndCulling(gl, cmd.frontFace, cmd.cullMode);
++}
++
++MaybeError NimbusApplyDepthState(const OpenGLFunctions& gl, const NimbusSetDepthStateCmd& cmd) {
++    // Same rule as RenderPipeline::ApplyDepthStencilState.
++    if (cmd.depthCompare == wgpu::CompareFunction::Always && !cmd.depthWriteEnabled) {
++        DAWN_GL_TRY(gl, Disable(GL_DEPTH_TEST));
++    } else {
++        DAWN_GL_TRY(gl, Enable(GL_DEPTH_TEST));
++    }
++    DAWN_GL_TRY(gl, DepthMask(cmd.depthWriteEnabled ? GL_TRUE : GL_FALSE));
++    DAWN_GL_TRY(gl, DepthFunc(ToOpenGLCompareFunction(cmd.depthCompare)));
++    return {};
++}
++
++MaybeError NimbusApplyStencilState(const OpenGLFunctions& gl,
++                                   PersistentPipelineState* persistentPipelineState,
++                                   const NimbusSetStencilStateCmd& cmd) {
++    if (cmd.stencilTestEnabled) {
++        DAWN_GL_TRY(gl, Enable(GL_STENCIL_TEST));
++    } else {
++        DAWN_GL_TRY(gl, Disable(GL_STENCIL_TEST));
++    }
++    DAWN_TRY(persistentPipelineState->SetStencilFuncsAndMask(
++        gl, ToOpenGLCompareFunction(cmd.back.compare), ToOpenGLCompareFunction(cmd.front.compare),
++        cmd.readMask));
++    DAWN_GL_TRY(gl, StencilOpSeparate(GL_BACK, OpenGLStencilOperation(cmd.back.failOp),
++                                      OpenGLStencilOperation(cmd.back.depthFailOp),
++                                      OpenGLStencilOperation(cmd.back.passOp)));
++    DAWN_GL_TRY(gl, StencilOpSeparate(GL_FRONT, OpenGLStencilOperation(cmd.front.failOp),
++                                      OpenGLStencilOperation(cmd.front.depthFailOp),
++                                      OpenGLStencilOperation(cmd.front.passOp)));
++    DAWN_GL_TRY(gl, StencilMask(cmd.writeMask));
++    return {};
++}
++
++MaybeError NimbusApplyColorTargetState(const OpenGLFunctions& gl,
++                                       bool indexedDrawBuffers,
++                                       const NimbusSetColorTargetStateCmd& cmd) {
++    ColorTargetState target = {};
++    target.blend = cmd.blendEnabled ? &cmd.blend : nullptr;
++    target.writeMask = cmd.writeMask;
++    if (indexedDrawBuffers) {
++        return ApplyColorState(gl, cmd.colorAttachment, &target);
++    }
++    // Without indexed draw buffers GL has one blend state for all color buffers.
++    return ApplyColorState(gl, &target);
++}
++
++MaybeError NimbusApplyAll(const OpenGLFunctions& gl,
++                          PersistentPipelineState* persistentPipelineState,
++                          bool indexedDrawBuffers,
++                          const NimbusDynamicState& state) {
++    if (state.hasPrimitive) {
++        DAWN_TRY(NimbusApplyPrimitiveState(gl, state.primitive));
++    }
++    if (state.hasDepth) {
++        DAWN_TRY(NimbusApplyDepthState(gl, state.depth));
++    }
++    if (state.hasStencil) {
++        DAWN_TRY(NimbusApplyStencilState(gl, persistentPipelineState, state.stencil));
++    }
++    for (auto i : state.colorTargets) {
++        DAWN_TRY(NimbusApplyColorTargetState(gl, indexedDrawBuffers, state.colorTarget[i]));
++    }
++    return {};
++}
++
+ }  // namespace dawn::native::opengl
+diff --git a/src/dawn/native/opengl/RenderPipelineGL.h b/src/dawn/native/opengl/RenderPipelineGL.h
+index fd7a4b4..226521f 100644
+--- a/src/dawn/native/opengl/RenderPipelineGL.h
++++ b/src/dawn/native/opengl/RenderPipelineGL.h
+@@ -30,6 +30,7 @@
+ 
+ #include <vector>
+ 
++#include "src/dawn/native/Commands.h"
+ #include "src/dawn/native/RenderPipeline.h"
+ #include "src/dawn/native/opengl/PipelineGL.h"
+ #include "src/dawn/native/opengl/opengl_platform.h"
+@@ -39,6 +40,37 @@ namespace dawn::native::opengl {
+ class Device;
+ class PersistentPipelineState;
+ 
++// Nimbus: the render state set on the render pass encoder in the current pass (NimbusSet*State).
++// GL state is dynamic by nature: a command is applied when it runs, and everything recorded here is
++// applied again after each pipeline bind, because RenderPipeline::ApplyNow sets the pipeline's own
++// values.
++struct NimbusDynamicState {
++    bool hasPrimitive = false;
++    NimbusSetPrimitiveStateCmd primitive;
++    bool hasDepth = false;
++    NimbusSetDepthStateCmd depth;
++    bool hasStencil = false;
++    NimbusSetStencilStateCmd stencil;
++    ColorAttachmentMask colorTargets;
++    PerColorAttachment<NimbusSetColorTargetStateCmd> colorTarget;
++};
++
++GLenum NimbusGLPrimitiveTopology(wgpu::PrimitiveTopology topology);
++MaybeError NimbusApplyPrimitiveState(const OpenGLFunctions& gl,
++                                     const NimbusSetPrimitiveStateCmd& cmd);
++MaybeError NimbusApplyDepthState(const OpenGLFunctions& gl, const NimbusSetDepthStateCmd& cmd);
++MaybeError NimbusApplyStencilState(const OpenGLFunctions& gl,
++                                   PersistentPipelineState* persistentPipelineState,
++                                   const NimbusSetStencilStateCmd& cmd);
++MaybeError NimbusApplyColorTargetState(const OpenGLFunctions& gl,
++                                       bool indexedDrawBuffers,
++                                       const NimbusSetColorTargetStateCmd& cmd);
++// Applies everything recorded in |state|. Called after RenderPipeline::ApplyNow.
++MaybeError NimbusApplyAll(const OpenGLFunctions& gl,
++                          PersistentPipelineState* persistentPipelineState,
++                          bool indexedDrawBuffers,
++                          const NimbusDynamicState& state);
++
+ class RenderPipeline final : public RenderPipelineBase, public PipelineGL {
+   public:
+     static Ref<RenderPipeline> CreateUninitialized(
+diff --git a/src/dawn/native/vulkan/CommandBufferVk.cpp b/src/dawn/native/vulkan/CommandBufferVk.cpp
+index 382b359..00e8db2 100644
+--- a/src/dawn/native/vulkan/CommandBufferVk.cpp
++++ b/src/dawn/native/vulkan/CommandBufferVk.cpp
+@@ -615,7 +615,8 @@ struct ProgrammablePassState : public StackAllocated {
+             }
+ 
+             vk.CmdBindPipeline(commands, PipelineBindPoint, lastPipeline->GetHandle());
+-            lastPipeline->ApplyDynamicState(commands, lastAppliedPipeline);
++            lastPipeline->ApplyDynamicState(commands, lastAppliedPipeline,
++                                            nimbusDynamicStateOverrides);
+             lastAppliedPipeline = lastPipeline;
+         }
+ 
+@@ -715,6 +716,9 @@ struct ProgrammablePassState : public StackAllocated {
+         VkCommandBuffer commands = recordingContext->commandBuffer;
+ 
+         vk.CmdBindPipeline(commands, PipelineBindPoint, pipelineHandles.pipeline);
++        // Nimbus: a specialized handle has the same dynamic states as the pipeline itself; they must
++        // all be set again because nothing is known about what was bound before.
++        lastPipeline->ApplyDynamicState(commands, nullptr, nimbusDynamicStateOverrides);
+         descriptorSets.Apply(vk, commands, PipelineBindPoint,
+                              [&](BindGroupIndex i) { return newDescriptorSets[i]->GetHandle(); });
+         immediates.Apply(vk, commands, pipelineHandles.layout, lastPipeline->GetImmediateMask());
+@@ -741,6 +745,10 @@ struct ProgrammablePassState : public StackAllocated {
+ 
+     Pipeline* lastPipeline = nullptr;
+     Pipeline* lastAppliedPipeline = nullptr;
++
++    // Nimbus: NimbusDynamicStateOverride bits of the state groups set on the render pass encoder
++    // in this pass. Never cleared before the end of the pass.
++    uint32_t nimbusDynamicStateOverrides = 0;
+ };
+ 
+ using RenderPassState =
+@@ -2017,6 +2025,37 @@ MaybeError CommandBuffer::RecordRenderPass(CommandRecordingContext* recordingCon
+                 break;
+             }
+ 
++            // Nimbus dynamic render state: set now, and from here on a pipeline bind leaves the
++            // group alone (see RenderPipeline::ApplyDynamicState).
++            case Command::NimbusSetPrimitiveState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetPrimitiveStateCmd>();
++                RenderPipeline::NimbusSetPrimitiveState(device, commands, *cmd);
++                state.nimbusDynamicStateOverrides |= kNimbusOverridePrimitive;
++                break;
++            }
++
++            case Command::NimbusSetDepthState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetDepthStateCmd>();
++                RenderPipeline::NimbusSetDepthState(device, commands, *cmd);
++                state.nimbusDynamicStateOverrides |= kNimbusOverrideDepth;
++                break;
++            }
++
++            case Command::NimbusSetStencilState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetStencilStateCmd>();
++                RenderPipeline::NimbusSetStencilState(device, commands, *cmd);
++                state.nimbusDynamicStateOverrides |= kNimbusOverrideStencil;
++                break;
++            }
++
++            case Command::NimbusSetColorTargetState: {
++                auto* cmd = mCommands.NextCommand<NimbusSetColorTargetStateCmd>();
++                RenderPipeline::NimbusSetColorTargetState(device, commands, *cmd);
++                state.nimbusDynamicStateOverrides |=
++                    kNimbusOverrideColorTarget0 << static_cast<uint8_t>(cmd->colorAttachment);
++                break;
++            }
++
+             case Command::SetViewport: {
+                 SetViewportCmd* cmd = mCommands.NextCommand<SetViewportCmd>();
+                 VkViewport viewport;
+diff --git a/src/dawn/native/vulkan/ComputePipelineVk.h b/src/dawn/native/vulkan/ComputePipelineVk.h
+index af06721..bbcffce 100644
+--- a/src/dawn/native/vulkan/ComputePipelineVk.h
++++ b/src/dawn/native/vulkan/ComputePipelineVk.h
+@@ -55,7 +55,9 @@ class ComputePipeline final : public ComputePipelineBase {
+     ResultOrError<PipelineHandles> GetOrCreateSpecializedHandle(Specialization&& specialization);
+     bool RequiresSpecialization() const;
+ 
+-    void ApplyDynamicState(VkCommandBuffer& commands, const ComputePipeline* prevPipeline) const {}
++    void ApplyDynamicState(VkCommandBuffer& commands,
++                           const ComputePipeline* prevPipeline,
++                           uint32_t nimbusOverrides = 0) const {}
+ 
+     // Dawn API
+     void SetLabelImpl() override;
+diff --git a/src/dawn/native/vulkan/DeviceVk.cpp b/src/dawn/native/vulkan/DeviceVk.cpp
+index ed8d1b5..35ad55b 100644
+--- a/src/dawn/native/vulkan/DeviceVk.cpp
++++ b/src/dawn/native/vulkan/DeviceVk.cpp
+@@ -135,6 +135,16 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
+         mDeleter = AcquireRef(new FencedDeleter(this));
+     }
+ 
++    // Nimbus: dynamic blend needs the three VK_EXT_extended_dynamic_state3 commands.
++    if (HasFeature(Feature::NimbusDynamicBlendState) &&
++        (functions->CmdSetColorBlendEnableEXT == nullptr ||
++         functions->CmdSetColorBlendEquationEXT == nullptr ||
++         functions->CmdSetColorWriteMaskEXT == nullptr)) {
++        return DAWN_INTERNAL_ERROR(
++            "NimbusDynamicBlendState: the driver advertises the blend features of "
++            "VK_EXT_extended_dynamic_state3 but does not export their commands");
++    }
++
+     if (IsToggleEnabled(Toggle::VulkanSkipDraw)) {
+         // Chrome skips draw for some tests.
+         functions->CmdDraw = NoopDrawFunction<PFN_vkCmdDraw>::Fun;
+@@ -704,11 +714,26 @@ ResultOrError<VulkanDeviceKnobs> Device::CreateDevice(VkPhysicalDevice vkPhysica
+         featuresChain.Add(&usedKnobs.multisampledRenderToSingleSampledFeatures);
+     }
+ 
+-    if (IsToggleEnabled(Toggle::VulkanUseDynamicRendering)) {
++    // Nimbus: upstream tested Toggle::VulkanUseDynamicRendering here, so the extended dynamic state
++    // feature was not enabled on the VkDevice when only its own toggle was on.
++    if (IsToggleEnabled(Toggle::VulkanUseExtendedDynamicState)) {
+         usedKnobs.extendedDynamicStateFeatures = mDeviceInfo.extendedDynamicStateFeatures;
+         featuresChain.Add(&usedKnobs.extendedDynamicStateFeatures);
+     }
+ 
++    // Nimbus: dynamic blend enable, blend equation and color write mask. Only these three features
++    // of VK_EXT_extended_dynamic_state3 are enabled.
++    if (HasFeature(Feature::NimbusDynamicBlendState)) {
++        DAWN_ASSERT(usedKnobs.HasExt(DeviceExt::ExtendedDynamicState3));
++        usedKnobs.extendedDynamicState3Features = {};
++        usedKnobs.extendedDynamicState3Features.sType =
++            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
++        usedKnobs.extendedDynamicState3Features.extendedDynamicState3ColorBlendEnable = VK_TRUE;
++        usedKnobs.extendedDynamicState3Features.extendedDynamicState3ColorBlendEquation = VK_TRUE;
++        usedKnobs.extendedDynamicState3Features.extendedDynamicState3ColorWriteMask = VK_TRUE;
++        featuresChain.Add(&usedKnobs.extendedDynamicState3Features);
++    }
++
+     // Find a universal queue family
+     {
+         // Note that GRAPHICS and COMPUTE imply TRANSFER so we don't need to check for it.
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index b3fa6a4..40de9b8 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -320,6 +320,24 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
+         EnableFeature(Feature::DualSourceBlending);
+     }
+ 
++    // Nimbus: render state set on the render pass encoder. Needs VK_EXT_extended_dynamic_state (and
++    // the vulkan_use_extended_dynamic_state toggle, see ValidateFeatureSupportedWithTogglesImpl);
++    // the blend part needs three features of VK_EXT_extended_dynamic_state3.
++    // Not offered on SwiftShader: the toggle is forced off there (SetupBackendDeviceToggles).
++    if (!IsSwiftshader() && mDeviceInfo.HasExt(DeviceExt::ExtendedDynamicState) &&
++        mDeviceInfo.extendedDynamicStateFeatures.extendedDynamicState == VK_TRUE) {
++        EnableFeature(Feature::NimbusDynamicRenderState);
++        if (mDeviceInfo.HasExt(DeviceExt::ExtendedDynamicState3) &&
++            mDeviceInfo.extendedDynamicState3Features.extendedDynamicState3ColorBlendEnable ==
++                VK_TRUE &&
++            mDeviceInfo.extendedDynamicState3Features.extendedDynamicState3ColorBlendEquation ==
++                VK_TRUE &&
++            mDeviceInfo.extendedDynamicState3Features.extendedDynamicState3ColorWriteMask ==
++                VK_TRUE) {
++            EnableFeature(Feature::NimbusDynamicBlendState);
++        }
++    }
++
+     if (mDeviceInfo.HasExt(DeviceExt::RasterizationOrderAttachmentAccess) &&
+         mDeviceInfo.rasterizationOrderAttachmentAccessFeatures
+                 .rasterizationOrderColorAttachmentAccess == VK_TRUE) {
+@@ -1294,6 +1312,19 @@ FeatureValidationResult PhysicalDevice::ValidateFeatureSupportedWithTogglesImpl(
+     wgpu::FeatureName feature,
+     const TogglesState& toggles) const {
+     switch (feature) {
++        // Nimbus: the setters are implemented with the extended dynamic state path.
++        case wgpu::FeatureName::NimbusDynamicRenderState:
++        case wgpu::FeatureName::NimbusDynamicBlendState:
++            // The toggle is a device toggle: it is not known yet (and must not be read) when the
++            // adapter lists its features, so the requirement is checked at device creation.
++            if (toggles.GetStage() == ToggleStage::Device &&
++                !toggles.IsEnabled(Toggle::VulkanUseExtendedDynamicState)) {
++                return FeatureValidationResult(absl::StrFormat(
++                    "Feature %s requires the vulkan_use_extended_dynamic_state toggle on Vulkan.",
++                    feature));
++            }
++            break;
++
+         // Subgroup matrices require the vulkan memory model to be used.
+         case wgpu::FeatureName::ChromiumExperimentalSubgroupMatrix:
+             if (!toggles.IsEnabled(Toggle::UseVulkanMemoryModel)) {
+diff --git a/src/dawn/native/vulkan/RenderPipelineVk.cpp b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+index 9de4480..5cba542 100644
+--- a/src/dawn/native/vulkan/RenderPipelineVk.cpp
++++ b/src/dawn/native/vulkan/RenderPipelineVk.cpp
+@@ -27,10 +27,12 @@
+ 
+ #include "src/dawn/native/vulkan/RenderPipelineVk.h"
+ 
++#include <cstring>
+ #include <string>
+ #include <utility>
+ #include <vector>
+ 
++#include "src/dawn/native/Commands.h"
+ #include "src/dawn/native/CreatePipelineAsyncEvent.h"
+ #include "src/dawn/native/vulkan/DeviceVk.h"
+ #include "src/dawn/native/vulkan/FencedDeleter.h"
+@@ -365,22 +367,6 @@ VkStencilOpState UnpackStencilOpState(uint16_t packed) {
+     return state;
+ }
+ 
+-VkPrimitiveTopology GetTopologyClass(VkPrimitiveTopology topology) {
+-    switch (topology) {
+-        case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
+-            return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+-        case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
+-        case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
+-            return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+-        case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+-        case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+-            return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+-        default:
+-            DAWN_UNREACHABLE();
+-            return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+-    }
+-}
+-
+ }  // anonymous namespace
+ 
+ // static
+@@ -676,24 +662,47 @@ ResultOrError<RenderPipeline::SpecializationResult> RenderPipeline::InitializeSp
+         colorBlend.blendConstants[3] = 0.0f;
+     }
+ 
+-    // Tag all state as dynamic but stencil masks and depth bias.
+-    const uint32_t kMaxDynamicStates = 14;
++    // Tag all state as dynamic but depth bias.
++    const uint32_t kMaxDynamicStates = 19;
+     absl::InlinedVector<VkDynamicState, kMaxDynamicStates> dynamicStates = {
+-        VK_DYNAMIC_STATE_VIEWPORT,     VK_DYNAMIC_STATE_SCISSOR,
+-        VK_DYNAMIC_STATE_LINE_WIDTH,   VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+-        VK_DYNAMIC_STATE_DEPTH_BOUNDS, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
++        VK_DYNAMIC_STATE_VIEWPORT,             VK_DYNAMIC_STATE_SCISSOR,
++        VK_DYNAMIC_STATE_LINE_WIDTH,           VK_DYNAMIC_STATE_BLEND_CONSTANTS,
++        VK_DYNAMIC_STATE_DEPTH_BOUNDS,         VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+     };
+ 
+     // If ExtendedDynamicState is available tag several other states as dynamic.
+     // The states will be ignored by CreateGraphicsPipelines, but they are reset to a constant value
+     // here (0 where possible) to ensure the Vulkan cache key is compatible between pipelines.
+     if (device->IsToggleEnabled(Toggle::VulkanUseExtendedDynamicState)) {
++        // Nimbus: the stencil compare and write masks (core Vulkan 1.0 dynamic state) are dynamic
++        // together with the other stencil state. They are applied when the pipeline is bound
++        // (ApplyDynamicState) and reset here so that pipelines which differ only by their masks
++        // share one Vulkan cache key. Dawn doesn't have separate front and back stencil masks.
++        // Without the toggle they stay static pipeline state, as upstream: the ARM driver fault
++        // described at ApplyDynamicState needs the dynamic stencil op state to work around it.
++        dynamicStates.push_back(VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK);
++        dynamicStates.push_back(VK_DYNAMIC_STATE_STENCIL_WRITE_MASK);
++        mDynamicState.stencilCompareMask = depthStencilState.front.compareMask;
++        mDynamicState.stencilWriteMask = depthStencilState.front.writeMask;
++        depthStencilState.front.compareMask = 0;
++        depthStencilState.back.compareMask = 0;
++        depthStencilState.front.writeMask = 0;
++        depthStencilState.back.writeMask = 0;
++
+         dynamicStates.push_back(VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY_EXT);
+         mDynamicState.primitiveTopology = inputAssembly.topology;
+         // TODO(463893795): Look into using dynamicPrimitiveTopologyUnrestricted from
+         // VK_EXT_extended_dynamic_state3 to remove the requirement that this needs to be set to the
+         // same topology class (point/line/triangle) as the dynamic state it will be used with.
+-        inputAssembly.topology = GetTopologyClass(inputAssembly.topology);
++        //
++        // Nimbus: the create info keeps the pipeline's own topology. Upstream reset it to the list
++        // topology of its class, which made every strip pipeline invalid: primitiveRestartEnable is
++        // VK_TRUE for strips, and a list topology with primitive restart needs the
++        // primitiveTopologyListRestart feature (VUID-VkPipelineInputAssemblyStateCreateInfo-
++        // topology-06252, found with the validation layer). Nothing is lost for the cache key:
++        // strip and list pipelines already differ by primitiveRestartEnable. For the same reason a
++        // pipeline created with a strip topology must only be drawn with strip topologies (checked
++        // by the frontend, CommandBufferStateTracker::ValidateNimbusTopology).
+ 
+         dynamicStates.push_back(VK_DYNAMIC_STATE_CULL_MODE_EXT);
+         mDynamicState.cullMode = rasterization.cullMode;
+@@ -735,6 +744,42 @@ ResultOrError<RenderPipeline::SpecializationResult> RenderPipeline::InitializeSp
+         depthStencilState.back.compareOp = VK_COMPARE_OP_NEVER;
+     }
+ 
++    // Nimbus: with dynamic blend the blend enable, blend equation and color write mask of every
++    // color attachment are dynamic. They are applied when the pipeline is bound and reset here, so
++    // pipelines that differ only by blend state or write mask share one Vulkan cache key.
++    mDynamicState.colorAttachmentCount = 0;
++    if (device->HasFeature(Feature::NimbusDynamicBlendState) &&
++        (GetStageMask() & wgpu::ShaderStage::Fragment)) {
++        dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
++        dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
++        dynamicStates.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
++
++        mDynamicState.colorAttachmentCount = colorBlend.attachmentCount;
++        for (uint32_t i = 0; i < colorBlend.attachmentCount; ++i) {
++            ColorAttachmentIndex index(static_cast<uint8_t>(i));
++            VkPipelineColorBlendAttachmentState& blend = colorBlendAttachments[index];
++            mDynamicState.colorBlendEnable[index] = blend.blendEnable;
++            mDynamicState.colorBlendEquation[index] = {
++                .srcColorBlendFactor = blend.srcColorBlendFactor,
++                .dstColorBlendFactor = blend.dstColorBlendFactor,
++                .colorBlendOp = blend.colorBlendOp,
++                .srcAlphaBlendFactor = blend.srcAlphaBlendFactor,
++                .dstAlphaBlendFactor = blend.dstAlphaBlendFactor,
++                .alphaBlendOp = blend.alphaBlendOp,
++            };
++            mDynamicState.colorWriteMask[index] = blend.colorWriteMask;
++
++            blend.blendEnable = VK_FALSE;
++            blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
++            blend.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
++            blend.colorBlendOp = VK_BLEND_OP_ADD;
++            blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
++            blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
++            blend.alphaBlendOp = VK_BLEND_OP_ADD;
++            blend.colorWriteMask = 0;
++        }
++    }
++
+     VkPipelineDynamicStateCreateInfo dynamic;
+     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+     dynamic.pNext = nullptr;
+@@ -925,44 +970,186 @@ ResultOrError<RenderPipeline::SpecializationResult> RenderPipeline::InitializeSp
+     device->fn.function(commands, mDynamicState.state)
+ 
+ void RenderPipeline::ApplyDynamicState(VkCommandBuffer& commands,
+-                                       const RenderPipeline* prevPipeline) const {
++                                       const RenderPipeline* prevPipeline,
++                                       uint32_t nimbusOverrides) const {
+     Device* device = ToBackend(GetDevice());
+ 
++    const RenderPipeline::DynamicState* prevState = nullptr;
++    if (prevPipeline) {
++        prevState = &prevPipeline->mDynamicState;
++    }
++
++    // Nimbus: a group that was set on the render pass encoder (NimbusSet*State) is never touched by
++    // a pipeline bind again in this pass. Because such a group stays overridden until the end of
++    // the pass, comparing the other groups with the previous pipeline stays correct.
++    const bool primitiveOverridden = (nimbusOverrides & kNimbusOverridePrimitive) != 0;
++    const bool depthOverridden = (nimbusOverrides & kNimbusOverrideDepth) != 0;
++    const bool stencilOverridden = (nimbusOverrides & kNimbusOverrideStencil) != 0;
++
+     // If Dynamic state is enabled, apply state changes between this pipeline and the previous one.
+     if (device->IsToggleEnabled(Toggle::VulkanUseExtendedDynamicState)) {
+-        const RenderPipeline::DynamicState* prevState = nullptr;
+-        if (prevPipeline) {
+-            prevState = &prevPipeline->mDynamicState;
++        if (!primitiveOverridden) {
++            SetDynamicState(CmdSetPrimitiveTopologyEXT, primitiveTopology);
++            SetDynamicState(CmdSetCullModeEXT, cullMode);
++            SetDynamicState(CmdSetFrontFaceEXT, frontFace);
+         }
+-
+-        SetDynamicState(CmdSetPrimitiveTopologyEXT, primitiveTopology);
+-        SetDynamicState(CmdSetCullModeEXT, cullMode);
+-        SetDynamicState(CmdSetFrontFaceEXT, frontFace);
+-        SetDynamicState(CmdSetDepthTestEnableEXT, depthTestEnable);
+-        SetDynamicState(CmdSetDepthWriteEnableEXT, depthWriteEnable);
+-        SetDynamicState(CmdSetDepthCompareOpEXT, depthCompareOp);
+-        SetDynamicState(CmdSetStencilTestEnableEXT, stencilTestEnable);
+-
+-        if (mDynamicState.stencilTestEnable) {
+-            if (!prevState || prevState->packedFrontStencil != mDynamicState.packedFrontStencil) {
+-                VkStencilOpState stencilOp = UnpackStencilOpState(mDynamicState.packedFrontStencil);
+-                device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_FRONT_BIT, stencilOp.failOp,
+-                                              stencilOp.passOp, stencilOp.depthFailOp,
+-                                              stencilOp.compareOp);
++        if (!depthOverridden) {
++            SetDynamicState(CmdSetDepthTestEnableEXT, depthTestEnable);
++            SetDynamicState(CmdSetDepthWriteEnableEXT, depthWriteEnable);
++            SetDynamicState(CmdSetDepthCompareOpEXT, depthCompareOp);
++        }
++        if (!stencilOverridden) {
++            // Nimbus: the stencil masks first, then the stencil test enable and ops, and the
++            // enable / ops are sent AGAIN whenever a mask was sent. The order of dynamic state
++            // commands has no meaning in Vulkan, but the ARM Mali driver r40p0 (Mali-G57, RG Slide,
++            // measured 2026-11-10 with tests/dawn_nimbus2) only takes new stencil masks up when the
++            // stencil test enable / op state is set after them: a mask change alone, or one sent
++            // after the ops, kept the old masks there.
++            const bool compareMaskChanged =
++                !prevState || prevState->stencilCompareMask != mDynamicState.stencilCompareMask;
++            const bool writeMaskChanged =
++                !prevState || prevState->stencilWriteMask != mDynamicState.stencilWriteMask;
++            if (compareMaskChanged) {
++                device->fn.CmdSetStencilCompareMask(commands, VK_STENCIL_FRONT_AND_BACK,
++                                                    mDynamicState.stencilCompareMask);
++            }
++            if (writeMaskChanged) {
++                device->fn.CmdSetStencilWriteMask(commands, VK_STENCIL_FRONT_AND_BACK,
++                                                  mDynamicState.stencilWriteMask);
++            }
++            // (stencilPrev: what the previous pipeline left for the enable / op state; nothing
++            // after a mask change, so that state is sent again.)
++            const RenderPipeline::DynamicState* stencilPrev =
++                (compareMaskChanged || writeMaskChanged) ? nullptr : prevState;
++
++            if (!stencilPrev ||
++                stencilPrev->stencilTestEnable != mDynamicState.stencilTestEnable) {
++                device->fn.CmdSetStencilTestEnableEXT(commands, mDynamicState.stencilTestEnable);
+             }
+ 
+-            if (!prevState || prevState->packedBackStencil != mDynamicState.packedBackStencil) {
+-                VkStencilOpState stencilOp = UnpackStencilOpState(mDynamicState.packedBackStencil);
+-                device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_BACK_BIT, stencilOp.failOp,
+-                                              stencilOp.passOp, stencilOp.depthFailOp,
+-                                              stencilOp.compareOp);
++            if (mDynamicState.stencilTestEnable) {
++                if (!stencilPrev ||
++                    stencilPrev->packedFrontStencil != mDynamicState.packedFrontStencil) {
++                    VkStencilOpState stencilOp =
++                        UnpackStencilOpState(mDynamicState.packedFrontStencil);
++                    device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_FRONT_BIT,
++                                                  stencilOp.failOp, stencilOp.passOp,
++                                                  stencilOp.depthFailOp, stencilOp.compareOp);
++                }
++
++                if (!stencilPrev ||
++                    stencilPrev->packedBackStencil != mDynamicState.packedBackStencil) {
++                    VkStencilOpState stencilOp =
++                        UnpackStencilOpState(mDynamicState.packedBackStencil);
++                    device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_BACK_BIT,
++                                                  stencilOp.failOp, stencilOp.passOp,
++                                                  stencilOp.depthFailOp, stencilOp.compareOp);
++                }
+             }
+         }
+     }
++
++    // Nimbus: dynamic blend (VK_EXT_extended_dynamic_state3). colorAttachmentCount is 0 without it.
++    for (uint32_t i = 0; i < mDynamicState.colorAttachmentCount; ++i) {
++        if ((nimbusOverrides & (kNimbusOverrideColorTarget0 << i)) != 0) {
++            continue;
++        }
++        ColorAttachmentIndex index(static_cast<uint8_t>(i));
++        const bool prevHas = prevState != nullptr && i < prevState->colorAttachmentCount;
++        if (!prevHas || prevState->colorBlendEnable[index] != mDynamicState.colorBlendEnable[index]) {
++            device->fn.CmdSetColorBlendEnableEXT(commands, i, 1,
++                                                 &mDynamicState.colorBlendEnable[index]);
++        }
++        if (!prevHas || memcmp(&prevState->colorBlendEquation[index],
++                               &mDynamicState.colorBlendEquation[index],
++                               sizeof(VkColorBlendEquationEXT)) != 0) {
++            device->fn.CmdSetColorBlendEquationEXT(commands, i, 1,
++                                                   &mDynamicState.colorBlendEquation[index]);
++        }
++        if (!prevHas || prevState->colorWriteMask[index] != mDynamicState.colorWriteMask[index]) {
++            device->fn.CmdSetColorWriteMaskEXT(commands, i, 1,
++                                               &mDynamicState.colorWriteMask[index]);
++        }
++    }
+ }
+ 
+ #undef SetDynamicState
+ 
++// static
++void RenderPipeline::NimbusSetPrimitiveState(Device* device,
++                                             VkCommandBuffer commands,
++                                             const NimbusSetPrimitiveStateCmd& cmd) {
++    device->fn.CmdSetPrimitiveTopologyEXT(commands, VulkanPrimitiveTopology(cmd.topology));
++    device->fn.CmdSetCullModeEXT(commands, VulkanCullMode(cmd.cullMode));
++    device->fn.CmdSetFrontFaceEXT(commands, VulkanFrontFace(cmd.frontFace));
++}
++
++// static
++void RenderPipeline::NimbusSetDepthState(Device* device,
++                                         VkCommandBuffer commands,
++                                         const NimbusSetDepthStateCmd& cmd) {
++    // Same rule as ComputeDepthStencilDesc: depth writes only occur if the depth test is enabled.
++    const VkBool32 depthTestEnable =
++        (cmd.depthCompare == wgpu::CompareFunction::Always && !cmd.depthWriteEnabled) ? VK_FALSE
++                                                                                      : VK_TRUE;
++    device->fn.CmdSetDepthTestEnableEXT(commands, depthTestEnable);
++    device->fn.CmdSetDepthWriteEnableEXT(commands, cmd.depthWriteEnabled ? VK_TRUE : VK_FALSE);
++    device->fn.CmdSetDepthCompareOpEXT(commands, ToVulkanCompareOp(cmd.depthCompare));
++}
++
++// static
++void RenderPipeline::NimbusSetStencilState(Device* device,
++                                           VkCommandBuffer commands,
++                                           const NimbusSetStencilStateCmd& cmd) {
++    // Nimbus: masks first, then the test enable and ops (ARM Mali r40p0, see ApplyDynamicState).
++    device->fn.CmdSetStencilCompareMask(commands, VK_STENCIL_FRONT_AND_BACK, cmd.readMask);
++    device->fn.CmdSetStencilWriteMask(commands, VK_STENCIL_FRONT_AND_BACK, cmd.writeMask);
++    device->fn.CmdSetStencilTestEnableEXT(commands, cmd.stencilTestEnabled ? VK_TRUE : VK_FALSE);
++    device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_FRONT_BIT,
++                                  VulkanStencilOp(cmd.front.failOp),
++                                  VulkanStencilOp(cmd.front.passOp),
++                                  VulkanStencilOp(cmd.front.depthFailOp),
++                                  ToVulkanCompareOp(cmd.front.compare));
++    device->fn.CmdSetStencilOpEXT(commands, VK_STENCIL_FACE_BACK_BIT,
++                                  VulkanStencilOp(cmd.back.failOp),
++                                  VulkanStencilOp(cmd.back.passOp),
++                                  VulkanStencilOp(cmd.back.depthFailOp),
++                                  ToVulkanCompareOp(cmd.back.compare));
++}
++
++// static
++void RenderPipeline::NimbusSetColorTargetState(Device* device,
++                                               VkCommandBuffer commands,
++                                               const NimbusSetColorTargetStateCmd& cmd) {
++    const uint32_t attachment = static_cast<uint8_t>(cmd.colorAttachment);
++
++    const VkBool32 blendEnable = cmd.blendEnabled ? VK_TRUE : VK_FALSE;
++    device->fn.CmdSetColorBlendEnableEXT(commands, attachment, 1, &blendEnable);
++
++    // The equation must hold valid values even when blending is off.
++    VkColorBlendEquationEXT equation = {
++        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
++        .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
++        .colorBlendOp = VK_BLEND_OP_ADD,
++        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
++        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
++        .alphaBlendOp = VK_BLEND_OP_ADD,
++    };
++    if (cmd.blendEnabled) {
++        equation.srcColorBlendFactor = VulkanBlendFactor(cmd.blend.color.srcFactor);
++        equation.dstColorBlendFactor = VulkanBlendFactor(cmd.blend.color.dstFactor);
++        equation.colorBlendOp = VulkanBlendOperation(cmd.blend.color.operation);
++        equation.srcAlphaBlendFactor = VulkanBlendFactor(cmd.blend.alpha.srcFactor);
++        equation.dstAlphaBlendFactor = VulkanBlendFactor(cmd.blend.alpha.dstFactor);
++        equation.alphaBlendOp = VulkanBlendOperation(cmd.blend.alpha.operation);
++    }
++    device->fn.CmdSetColorBlendEquationEXT(commands, attachment, 1, &equation);
++
++    // The caller only enables components the fragment shader of its pipelines writes.
++    const VkColorComponentFlags writeMask = VulkanColorWriteMask(cmd.writeMask, true);
++    device->fn.CmdSetColorWriteMaskEXT(commands, attachment, 1, &writeMask);
++}
++
+ void RenderPipeline::SetLabelImpl() {
+     SetDebugName(ToBackend(GetDevice()), mHandles.pipeline, "Dawn_RenderPipeline", GetLabel());
+ }
+diff --git a/src/dawn/native/vulkan/RenderPipelineVk.h b/src/dawn/native/vulkan/RenderPipelineVk.h
+index 352d0b2..4e73db3 100644
+--- a/src/dawn/native/vulkan/RenderPipelineVk.h
++++ b/src/dawn/native/vulkan/RenderPipelineVk.h
+@@ -35,11 +35,27 @@
+ #include "src/dawn/native/vulkan/PipelineVk.h"
+ #include "src/dawn/native/vulkan/RefCountedVkHandle.h"
+ 
++namespace dawn::native {
++struct NimbusSetPrimitiveStateCmd;
++struct NimbusSetDepthStateCmd;
++struct NimbusSetStencilStateCmd;
++struct NimbusSetColorTargetStateCmd;
++}  // namespace dawn::native
++
+ namespace dawn::native::vulkan {
+ 
+ class Device;
+ struct VkPipelineLayoutObject;
+ 
++// Nimbus: groups of dynamic state that were set on the render pass encoder in the current pass
++// (NimbusSet*State). Binding a pipeline no longer applies the pipeline's own values for them.
++enum NimbusDynamicStateOverride : uint32_t {
++    kNimbusOverridePrimitive = 1u << 0,  // topology, front face, cull mode
++    kNimbusOverrideDepth = 1u << 1,      // depth test, depth write, depth compare
++    kNimbusOverrideStencil = 1u << 2,    // stencil test, stencil ops, stencil masks
++    kNimbusOverrideColorTarget0 = 1u << 8,  // bit (8 + color attachment index): blend, write mask
++};
++
+ class RenderPipeline final : public RenderPipelineBase {
+   public:
+     static Ref<RenderPipeline> CreateUninitialized(
+@@ -54,7 +70,26 @@ class RenderPipeline final : public RenderPipelineBase {
+     VkPipeline GetHandle() const;
+     VkPipelineLayout GetVkLayout() const;
+ 
+-    void ApplyDynamicState(VkCommandBuffer& commands, const RenderPipeline* prevPipeline) const;
++    // Applies the pipeline's values of the dynamic states, skipping the values already applied by
++    // prevPipeline and the groups in nimbusOverrides (NimbusDynamicStateOverride bits).
++    void ApplyDynamicState(VkCommandBuffer& commands,
++                           const RenderPipeline* prevPipeline,
++                           uint32_t nimbusOverrides = 0) const;
++
++    // Nimbus: the render pass encoder's NimbusSet*State commands. Each one sets every Vulkan
++    // dynamic state of its group.
++    static void NimbusSetPrimitiveState(Device* device,
++                                        VkCommandBuffer commands,
++                                        const NimbusSetPrimitiveStateCmd& cmd);
++    static void NimbusSetDepthState(Device* device,
++                                    VkCommandBuffer commands,
++                                    const NimbusSetDepthStateCmd& cmd);
++    static void NimbusSetStencilState(Device* device,
++                                      VkCommandBuffer commands,
++                                      const NimbusSetStencilStateCmd& cmd);
++    static void NimbusSetColorTargetState(Device* device,
++                                          VkCommandBuffer commands,
++                                          const NimbusSetColorTargetStateCmd& cmd);
+ 
+     // Dawn API
+     void SetLabelImpl() override;
+@@ -70,6 +105,16 @@ class RenderPipeline final : public RenderPipelineBase {
+         VkBool32 stencilTestEnable;
+         uint16_t packedFrontStencil;
+         uint16_t packedBackStencil;
++        // Nimbus: the stencil masks are core Vulkan 1.0 dynamic state and are always dynamic.
++        uint32_t stencilCompareMask;
++        uint32_t stencilWriteMask;
++        // Nimbus: with Feature::NimbusDynamicBlendState the blend enable, blend equation and
++        // color write mask of every color attachment are dynamic (VK_EXT_extended_dynamic_state3).
++        // colorAttachmentCount is 0 when they are not dynamic for this pipeline.
++        uint32_t colorAttachmentCount;
++        PerColorAttachment<VkBool32> colorBlendEnable;
++        PerColorAttachment<VkColorBlendEquationEXT> colorBlendEquation;
++        PerColorAttachment<VkColorComponentFlags> colorWriteMask;
+     };
+ 
+     ~RenderPipeline() override;
+diff --git a/src/dawn/native/vulkan/VulkanExtensions.cpp b/src/dawn/native/vulkan/VulkanExtensions.cpp
+index 5487266..6f4ec4b 100644
+--- a/src/dawn/native/vulkan/VulkanExtensions.cpp
++++ b/src/dawn/native/vulkan/VulkanExtensions.cpp
+@@ -156,6 +156,7 @@ static constexpr std::array<DeviceExtInfo, kDeviceExtCount> sDeviceExtInfos{{
+     {DeviceExt::MultisampledRenderToSingleSampled, "VK_EXT_multisampled_render_to_single_sampled"},
+     {DeviceExt::PhysicalDeviceDrm, "VK_EXT_physical_device_drm"},
+     {DeviceExt::RasterizationOrderAttachmentAccess, "VK_EXT_rasterization_order_attachment_access"},
++    {DeviceExt::ExtendedDynamicState3, "VK_EXT_extended_dynamic_state3"},
+ 
+     {DeviceExt::ExternalMemoryAndroidHardwareBuffer,
+      "VK_ANDROID_external_memory_android_hardware_buffer"},
+@@ -234,6 +235,7 @@ DeviceExtSet EnsureDependencies(const DeviceExtSet& advertisedExts,
+             case DeviceExt::QueueFamilyForeign:
+             case DeviceExt::PhysicalDeviceDrm:
+             case DeviceExt::ExtendedDynamicState:
++            case DeviceExt::ExtendedDynamicState3:
+                 hasDependencies = true;
+                 break;
+ 
+diff --git a/src/dawn/native/vulkan/VulkanExtensions.h b/src/dawn/native/vulkan/VulkanExtensions.h
+index e0ea4da..f4a827d 100644
+--- a/src/dawn/native/vulkan/VulkanExtensions.h
++++ b/src/dawn/native/vulkan/VulkanExtensions.h
+@@ -115,6 +115,8 @@ enum class DeviceExt : uint32_t {
+     MultisampledRenderToSingleSampled,
+     PhysicalDeviceDrm,
+     RasterizationOrderAttachmentAccess,
++    // Nimbus: dynamic blend enable / equation / color write mask.
++    ExtendedDynamicState3,
+ 
+     // External* extensions
+     ExternalMemoryAndroidHardwareBuffer,
+diff --git a/src/dawn/native/vulkan/VulkanFunctions.cpp b/src/dawn/native/vulkan/VulkanFunctions.cpp
+index 7dc1c51..fbc868d 100644
+--- a/src/dawn/native/vulkan/VulkanFunctions.cpp
++++ b/src/dawn/native/vulkan/VulkanFunctions.cpp
+@@ -407,6 +407,18 @@ MaybeError VulkanFunctions::LoadDeviceProcs(VkInstance instance,
+         GET_DEVICE_PROC(CmdSetStencilTestEnableEXT);
+     }
+ 
++    // Nimbus: the three blend commands of VK_EXT_extended_dynamic_state3. A missing one is not an
++    // error here (it must not stop a device that never asked for dynamic blend): the device checks
++    // them when Feature::NimbusDynamicBlendState is enabled.
++    if (deviceInfo.HasExt(DeviceExt::ExtendedDynamicState3)) {
++        CmdSetColorBlendEnableEXT = AsVkFn<PFN_vkCmdSetColorBlendEnableEXT>(
++            GetDeviceProcAddr(device, "vkCmdSetColorBlendEnableEXT"));
++        CmdSetColorBlendEquationEXT = AsVkFn<PFN_vkCmdSetColorBlendEquationEXT>(
++            GetDeviceProcAddr(device, "vkCmdSetColorBlendEquationEXT"));
++        CmdSetColorWriteMaskEXT = AsVkFn<PFN_vkCmdSetColorWriteMaskEXT>(
++            GetDeviceProcAddr(device, "vkCmdSetColorWriteMaskEXT"));
++    }
++
+     // Not promoted to core in any version
+     if (deviceInfo.HasExt(DeviceExt::ExternalMemoryFD)) {
+         GET_DEVICE_PROC(GetMemoryFdKHR);
+diff --git a/src/dawn/native/vulkan/VulkanFunctions.h b/src/dawn/native/vulkan/VulkanFunctions.h
+index a0b0795..b436491 100644
+--- a/src/dawn/native/vulkan/VulkanFunctions.h
++++ b/src/dawn/native/vulkan/VulkanFunctions.h
+@@ -374,6 +374,11 @@ struct VulkanFunctions {
+     VkFn<PFN_vkCmdSetStencilOpEXT> CmdSetStencilOpEXT = nullptr;
+     VkFn<PFN_vkCmdSetStencilTestEnableEXT> CmdSetStencilTestEnableEXT = nullptr;
+ 
++    // VK_EXT_extended_dynamic_state3 (Nimbus: only the three blend states)
++    VkFn<PFN_vkCmdSetColorBlendEnableEXT> CmdSetColorBlendEnableEXT = nullptr;
++    VkFn<PFN_vkCmdSetColorBlendEquationEXT> CmdSetColorBlendEquationEXT = nullptr;
++    VkFn<PFN_vkCmdSetColorWriteMaskEXT> CmdSetColorWriteMaskEXT = nullptr;
++
+     // Not promoted to core in any version
+ 
+     // VK_KHR_external_memory_fd
+diff --git a/src/dawn/native/vulkan/VulkanInfo.cpp b/src/dawn/native/vulkan/VulkanInfo.cpp
+index 5ee21ed..17e65bd 100644
+--- a/src/dawn/native/vulkan/VulkanInfo.cpp
++++ b/src/dawn/native/vulkan/VulkanInfo.cpp
+@@ -383,6 +383,11 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
+                             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT);
+     }
+ 
++    if (info.extensions[DeviceExt::ExtendedDynamicState3]) {
++        featuresChain.Add(&info.extendedDynamicState3Features,
++                          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT);
++    }
++
+     if (info.extensions[DeviceExt::MultisampledRenderToSingleSampled]) {
+         featuresChain.Add(
+             &info.multisampledRenderToSingleSampledFeatures,
+diff --git a/src/dawn/native/vulkan/VulkanInfo.h b/src/dawn/native/vulkan/VulkanInfo.h
+index 0d82f2b..fe27f80 100644
+--- a/src/dawn/native/vulkan/VulkanInfo.h
++++ b/src/dawn/native/vulkan/VulkanInfo.h
+@@ -82,6 +82,7 @@ struct VulkanDeviceKnobs {
+     VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT
+         multisampledRenderToSingleSampledFeatures;
+     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extendedDynamicStateFeatures;
++    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT extendedDynamicState3Features;
+ 
+     bool HasExt(DeviceExt ext) const;
+     DeviceExtSet extensions;
+diff --git a/src/dawn/wire/SupportedFeatures.cpp b/src/dawn/wire/SupportedFeatures.cpp
+index a14d795..668223a 100644
+--- a/src/dawn/wire/SupportedFeatures.cpp
++++ b/src/dawn/wire/SupportedFeatures.cpp
+@@ -43,6 +43,8 @@ bool IsFeatureSupported(WGPUFeatureName feature) {
+         case WGPUFeatureName_DawnDrmFormatCapabilities:
+         case WGPUFeatureName_RenderPassRenderArea:
+         case WGPUFeatureName_AdapterPropertiesDrm:
++        case WGPUFeatureName_NimbusDynamicRenderState:
++        case WGPUFeatureName_NimbusDynamicBlendState:
+             return false;
+         // NOTE: SharedTextureMemory/SharedFence are not actually intended
+         // for usage over the wire (and are not exposed over the wire as

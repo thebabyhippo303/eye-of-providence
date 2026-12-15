@@ -1,0 +1,19 @@
+{
+  "format": "nimbus.boot-set.v1",
+  "game": "NPHG00087",
+  "console": "PSP",
+  "core": "graphics/gecore",
+  "pipelines": 205,
+  "shader_modules": 8,
+  "draw_pipelines": 193,
+  "utility_pipelines": 12,
+  "locked": true,
+  "creations_after_lock": 0,
+  "creation_after_lock_aborts": true,
+  "per_draw_blend": true,
+  "dual_source": true,
+  "adapter": "Intel(R) Arc(tm) Graphics (MTL)",
+  "group": "vulkan-intel",
+  "recorded_by": "graphics/gecore/tools/gecore_boot.cpp",
+  "fingerprint": "d0e7e36c762c9ed448dda22e2a64e0dc02c0f80229f75ee545bd0f9717cad32a"
+}

@@ -1,0 +1,26 @@
+266c1cf8de969a364afa4fa49311631fc99a881e
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+diff --git a/src/dawn/native/opengl/SwapChainEGL.cpp b/src/dawn/native/opengl/SwapChainEGL.cpp
+index 767a91db5..400ac7d26 100644
+--- a/src/dawn/native/opengl/SwapChainEGL.cpp
++++ b/src/dawn/native/opengl/SwapChainEGL.cpp
+@@ -91,8 +91,17 @@ MaybeError SwapChainEGL::Initialize(SwapChainBase* previousSwapChain) {
+         DAWN_TRY(CreateEGLSurface(display));
+     }
+ 
+-    EGLint swapInterval = GetPresentMode() == wgpu::PresentMode::Immediate ? 0 : 1;
+-    display->egl->SwapInterval(display->GetDisplay(), swapInterval);
++    {
++        // NIMBUS: swap interval. eglSwapInterval applies to the surface bound to the calling thread's current
++        // context; nothing is current here, so the call had no effect (the driver's default interval stayed).
++        // Make this context current with the new surface for the call, as PresentImpl does for the swap.
++        Device* dev = ToBackend(GetDevice());
++        auto surfaceCurrent = dev->GetContext()->SetCurrentSurfaceScope(mEGLSurface);
++        ContextEGL::ScopedMakeCurrent scopedCurrentContext;
++        DAWN_TRY_ASSIGN(scopedCurrentContext, dev->GetContext()->MakeCurrent());
++        EGLint swapInterval = GetPresentMode() == wgpu::PresentMode::Immediate ? 0 : 1;
++        display->egl->SwapInterval(display->GetDisplay(), swapInterval);
++    }
+ 
+     return {};
+ }

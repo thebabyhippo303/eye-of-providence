@@ -1,0 +1,32 @@
+--- a/src/core/android/SDL_android.h
++++ b/src/core/android/SDL_android.h
+@@ -52,8 +52,8 @@
+ void Android_SendLifecycleEvent(SDL_AndroidLifecycleEvent event);
+ bool Android_WaitLifecycleEvent(SDL_AndroidLifecycleEvent *event, Sint64 timeoutNS);
+ 
+-void Android_LockActivityMutex(void);
+-void Android_UnlockActivityMutex(void);
++extern SDL_DECLSPEC void Android_LockActivityMutex(void);
++extern SDL_DECLSPEC void Android_UnlockActivityMutex(void);
+ 
+ void Android_SetAllowRecreateActivity(bool enabled);
+ 
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -520,7 +520,15 @@
+ 
+ check_linker_supports_version_file(HAVE_WL_VERSION_SCRIPT)
+ if(HAVE_WL_VERSION_SCRIPT)
+-  sdl_shared_link_options("-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/dynapi/SDL_dynapi.sym")
++  set(_nimbus_sdl_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/dynapi/SDL_dynapi.sym")
++  if(ANDROID)
++    # Nimbus renders on a worker and uses SDL's existing activity lock during surface handoff.
++    file(READ "${_nimbus_sdl_exports}" _nimbus_android_exports)
++    string(REPLACE "global:" "global:\n    Android_LockActivityMutex;\n    Android_UnlockActivityMutex;" _nimbus_android_exports "${_nimbus_android_exports}")
++    set(_nimbus_sdl_exports "${CMAKE_CURRENT_BINARY_DIR}/SDL_dynapi_android.sym")
++    file(WRITE "${_nimbus_sdl_exports}" "${_nimbus_android_exports}")
++  endif()
++  sdl_shared_link_options("-Wl,--version-script=${_nimbus_sdl_exports}")
+ else()
+    # When building with tcc on Linux+glibc or Android, avoid emitting an error
+    # for lack of support of the version-script linker flag: the option will be

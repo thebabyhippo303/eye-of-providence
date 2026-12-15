@@ -1,0 +1,89 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+# Eye of Providence
+
+**Trained on our games, zero lock-in to our games**
+
+The renderer uses fast paths for draw states we measured in games. You supply your own frame data and choose how to store local shader data. You can try all four examples without a game, game ID or compiler.
+
+## Render a picture
+
+Open a terminal in the unpacked folder. The examples use a hardware Vulkan adapter. See [REQUIREMENTS.txt](REQUIREMENTS.txt) for Linux dependencies.
+
+```sh
+./run-trial.sh eye.png
+```
+
+## Compare four scenes
+
+```sh
+./render-gallery.sh my-gallery
+```
+
+Open `my-gallery/index.html` in a browser. Select a scene, then choose **Compare** and drag the divider. The gallery reads eight PNG files rendered locally. It works offline. Keep the folder together to retain the images, editable frame packets and render log.
+
+Use a new folder for each run. For twice the width and height, try `./render-gallery.sh larger 2`. Higher scales use more GPU memory.
+
+| Scene | Stream | Edit | Generator |
+| --- | --- | --- | --- |
+| Observatory | GameCube GX | Eclipse | `eop_scene_gc` |
+| Mountain lake | PS2 GS | Amber iris | `eop_scene` |
+| Prism | PSP GE | Solar palette | `eop_scene_psp` |
+| Pyramid | Game Boy Advance | Dawn | `eop_scene_gba` |
+
+## Change a frame
+
+These commands write a GameCube packet and render it at 1280 × 960.
+
+```sh
+./bin/eop_scene_gc eclipse.ngxf --eclipse
+./bin/eop_replay gc eclipse.ngxf eclipse.png 2
+```
+
+The observatory example uses direct vertices. The [host guide](share/eye-of-providence/HOSTS.md) also covers indexed geometry, guest RAM, retained uploads and native copy bytes.
+
+## Start with console inputs
+
+These C clients build their own graphics streams and verify the result. They use the same public headers and shared library as a host you build yourself.
+
+```sh
+./bin/eop_ps2_producer_host --write-ngsf upload.ngsf
+./bin/eop_psp_producer_host --write-ngef peak.ngef
+./bin/eop_gba_producer_host --write-nagb coast.nagb
+```
+
+On a machine with a display, try the typed GameCube window. The default Linux package also includes the raw FIFO window client.
+
+```sh
+mkdir -p typed-window fifo-window
+./bin/eop_gx_session_host typed-window
+./bin/eop_gx_fifo_host share/eye-of-providence/observatory.ngxf fifo-window
+```
+
+## Bring your own host
+
+Start with the [public C API](include/providence/eop.h) and [replay client](share/eye-of-providence/examples/replay.c). A context accepts a frame, draws it offscreen and returns a top-down RGBA8 image. Your host owns the packet and may reuse it after submission.
+
+To try two independent in-memory shader stores, run the [cache example](share/eye-of-providence/examples/cache.cpp).
+
+```sh
+./bin/eop_cache psp share/eye-of-providence/prism.ngef
+```
+
+With CMake, C and C++20 compilers and the libpng development package installed, build the [example hosts](share/eye-of-providence/examples/) directly against this copy.
+
+```sh
+cmake -S share/eye-of-providence/examples -B my-host -DCMAKE_PREFIX_PATH="$PWD"
+cmake --build my-host --parallel 2
+./my-host/eop_replay gba share/eye-of-providence/eye.nagb pyramid.png
+```
+
+A program of your own can link the same target.
+
+```cmake
+find_package(EyeOfProvidence CONFIG REQUIRED)
+target_link_libraries(my_host PRIVATE EyeOfProvidence::Renderer)
+```
+
+For headless use, supply a valid session runtime directory in `XDG_RUNTIME_DIR` if your driver needs one. Use packets and driver cache data from trusted sources.
+
+[Licensing](share/eye-of-providence/LICENSING.md) · [Third-party notices](share/eye-of-providence/THIRD_PARTY_NOTICES.txt)

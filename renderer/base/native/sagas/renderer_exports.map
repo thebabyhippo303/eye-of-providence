@@ -1,0 +1,5 @@
+{
+  global: eop_*; nimbus_ge_frame_validate; sagas_gx_*; nimbus_gx_api; nimbus_agb_graphics_scene;
+ nimbus_agb_graphics_scene2; nimbus_agb_graphics_scene3; nimbus_agb_graphics_scene4; nimbus_agb_assets_open; nimbus_agb_assets_close; nimbus_agb_assets_error; nimbus_agb_assets_cached_bytes; nimbus_agb_assets_resolve; nimbus_agb_assets_tiers; nimbus_agb_assets_set_tier; nimbus_agb_assets_scale;
+  local: *;
+};

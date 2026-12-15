@@ -1,0 +1,188 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Frame gallery · Eye of Providence</title>
+<style>
+:root{color-scheme:dark;--bg:#101217;--panel:#171a21;--stroke:#30343d;--ink:#f5f1e8;--soft:#b0b6c3;--gold:#ffca77}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+button,a,input{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
+button{cursor:pointer;border:0;background:none;padding:0}
+a{text-decoration:none}
+a:hover{color:var(--gold)}
+:focus-visible{outline:3px solid var(--gold);outline-offset:4px}
+header{border-bottom:1px solid var(--stroke)}
+.bar,main{width:min(94%,1510px);margin:auto}
+.bar,.brand,.row,.actions,.variant,.save,.link{display:flex;align-items:center}
+.bar,.row{justify-content:space-between;gap:20px}
+.bar{min-height:76px}
+.brand{gap:14px;font:23px Georgia,serif;letter-spacing:-.6px}
+.brand svg{color:var(--gold);width:45px;height:42px}
+.brand small{font:500 13px system-ui;letter-spacing:.1px;color:var(--soft);border-left:1px solid #474b55;padding-left:18px;margin-left:4px}
+.link,.save{font-size:13px;gap:8px;font-weight:550}
+.link{color:var(--soft)}
+.link svg,.save svg{width:17px;height:17px}
+main{display:grid;grid-template-columns:clamp(214px,19vw,292px) minmax(0,1fr);gap:clamp(26px,3.2vw,56px);padding:30px 0 34px}
+nav{display:grid;align-content:start;gap:12px}
+nav h2{font-size:12px;line-height:20px;margin:0 0 5px;color:var(--soft);letter-spacing:1.7px;font-weight:600;text-transform:uppercase}
+.scene{display:grid;grid-template-columns:minmax(76px,38%) 1fr;gap:13px;align-items:center;text-align:left;background:var(--panel);border:1px solid var(--stroke);padding:10px;border-radius:10px;transition:background .15s}
+.scene[aria-pressed=true]{border-color:#eba858;background:#322a21}
+.scene:hover{background:#262933}
+.scene[aria-pressed=true]:hover{background:#3c3023}
+.scene img{width:100%;aspect-ratio:1.15;display:block;object-fit:cover;border-radius:5px}
+.scene b{display:block;font-size:15px;font-weight:570;line-height:1.25}
+.scene small,.sub{font-size:12px;color:var(--soft)}
+.scene small{display:block;margin-top:5px}
+.scene[aria-pressed=true] small{color:var(--gold)}
+article{min-width:0}
+h1{font:400 clamp(27px,2.35vw,40px)/1.12 Georgia,serif;letter-spacing:-.8px;margin:0 0 7px}
+.sub{font-variant-numeric:tabular-nums;font-size:13px}
+.variant{border:1px solid var(--stroke);padding:4px;background:#090c11;border-radius:9px;gap:2px}
+.variant button{font-size:13px;padding:8px 14px;border-radius:6px;color:var(--soft);font-weight:560;white-space:nowrap}
+.variant button:hover{color:white;background:#222730}
+.variant button[aria-pressed=true]{background:var(--gold);color:#2b1c09}
+.stage{display:grid;place-items:center;min-height:325px;height:clamp(358px,calc(100vh - 290px),880px);margin:21px 0 15px;border:1px solid var(--stroke);border-radius:12px;overflow:hidden;
+ background-color:#090c11;background-image:radial-gradient(#222833 .75px,transparent .9px);background-size:15px 15px;position:relative}
+#frame{position:relative;isolation:isolate;flex:none;--cut:50%;overflow:hidden;background:#11141a;box-shadow:0 8px 42px #0009}
+#frame img{width:100%;height:100%;display:block;position:absolute;inset:0;user-select:none;pointer-events:none}
+#frame.pixel img{image-rendering:pixelated}
+#edited{display:none!important}
+.edit #edited,.compare #edited{display:block!important}
+.compare #edited{clip-path:inset(0 0 0 var(--cut))}
+#divider,#cut,.tag{display:none}
+.compare #divider,.compare #cut,.compare .tag{display:block;position:absolute}
+#divider{left:var(--cut);top:0;bottom:0;pointer-events:none;width:2px;transform:translateX(-1px);background:#fff7df;box-shadow:0 0 6px #0006}
+#divider span{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);border-radius:50%;display:grid;place-items:center;background:#fff7df;color:#211b12;width:36px;height:36px;box-shadow:0 1px 9px #0006}
+#cut{inset:0;margin:0;opacity:0;width:100%;height:100%;cursor:ew-resize;touch-action:pan-y;z-index:2}
+#frame:focus-within{outline:3px solid var(--gold);outline-offset:2px}
+.tag{top:12px;left:12px;padding:4px 9px;background:#111620da;border-radius:4px;font-size:12px;pointer-events:none}
+#editTag{left:auto;right:12px}
+.info{color:var(--soft);font-size:14px;margin:0}
+.actions{gap:9px;flex-shrink:0}
+.save{border:1px solid #414753;border-radius:7px;padding:8px 12px;background:var(--panel)}
+.save:hover{border-color:var(--gold)}
+#problem{color:#ffb696}
+noscript a{color:var(--gold);margin-right:12px}
+@media(min-width:1500px){.scene{padding:13px}.scene img{aspect-ratio:1.08}.scene b{font-size:17px}.scene small{font-size:13px}}
+@media(max-width:955px){main{grid-template-columns:1fr;gap:22px;padding:20px 0}nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}nav h2{display:none}.scene{display:block;text-align:center;padding:6px}.scene img{aspect-ratio:2.7;object-position:center 40%}.scene b{font-size:13px;margin:7px 0 3px}.scene small{display:none}.stage{height:min(66vw,600px);min-height:0}.bar{min-height:65px}}
+@media(max-width:660px){.bar,main{width:92%}.brand{font-size:19px;gap:8px}.brand svg{width:34px}.brand small{display:none}.link{font-size:12px}.row{flex-wrap:wrap;gap:13px}.variant{width:100%}.variant button{flex:1;padding:7px 8px}.stage{height:69vw;margin:14px 0}.scene{padding:4px}.scene img{aspect-ratio:1.35}.scene b{font-size:11px}.save{font-size:12px}nav{gap:5px}h1{font-size:28px}.info{width:100%}.tag{top:6px;left:6px}#editTag{right:6px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand">
+<svg viewBox="0 0 48 44" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true">
+<path d="M24 3 45 39H3Z M9 27Q24 10 39 27Q24 42 9 27Z"/><circle cx="24" cy="26.5" r="6.4"/><circle cx="24" cy="26.5" r="2.6" fill="currentColor"/><path d="M24 11v5m-5-1 2 3m8-3-2 3"/>
+</svg>
+Eye of Providence <small>Frame gallery</small>
+</div>
+<a class="link" href="renders.txt">Render log <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></a>
+</div></header>
+<main>
+<nav aria-label="Scenes">
+<h2>Scenes</h2>
+<button class="scene" aria-pressed="true"><img src="observatory.png" alt=""><span><b>Observatory</b><small>GameCube</small></span></button>
+<button class="scene" aria-pressed="false"><img src="eye.png" alt=""><span><b>Mountain lake</b><small>PlayStation 2</small></span></button>
+<button class="scene" aria-pressed="false"><img src="prism.png" alt=""><span><b>Prism</b><small>PSP</small></span></button>
+<button class="scene" aria-pressed="false"><img src="night.png" alt=""><span><b>Pyramid</b><small>Game Boy Advance</small></span></button>
+</nav>
+<article>
+<div class="row">
+<div aria-live="polite"><h1 id="title">The Observatory</h1><div class="sub" id="measure">GameCube GX</div></div>
+<div class="variant" role="group" aria-label="View">
+<button aria-pressed="true">Original</button><button id="variation" aria-pressed="false">Eclipse</button><button aria-pressed="false">Compare</button>
+</div></div>
+<div class="stage" id="stage">
+<div id="frame">
+<img id="original" src="observatory.png" alt="A floating observatory against a sky of stars">
+<img id="edited" src="eclipse.png" alt="An eclipse above the observatory">
+<span class="tag">Original</span><span id="editTag" class="tag">Eclipse</span>
+<div id="divider" aria-hidden="true"><span><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m9 8-4 4 4 4m6-8 4 4-4 4"/></svg></span></div>
+<input type="range" id="cut" min="0" max="100" value="50" aria-label="Percentage of original on the left">
+</div>
+</div>
+<div class="row">
+<p class="info" id="note">The eclipse darkens the sun inside the brass rings.</p>
+<div class="actions">
+<a class="save" id="picture" href="observatory.png" download>Save PNG <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/></svg></a>
+<a class="save" id="packet" href="observatory.ngxf" download>Save packet <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/></svg></a>
+</div></div>
+<p id="problem" role="alert" hidden>Keep the gallery page, frame packets and PNG files together in one folder.</p>
+<noscript>
+<a href="observatory.png">Observatory</a><a href="eclipse.png">Eclipse</a>
+<a href="eye.png">Mountain lake</a><a href="amber.png">Amber</a>
+<a href="prism.png">Prism</a><a href="solar.png">Solar</a>
+<a href="night.png">Pyramid</a><a href="dawn.png">Dawn</a>
+</noscript>
+</article>
+</main>
+<script>
+'use strict';
+const scenes = [
+  ['The Observatory','GameCube GX','observatory','eclipse','ngxf','Eclipse',640,480,'The eclipse darkens the sun inside the brass rings.','A floating observatory under an armillary sphere'],
+  ['Mountain Lake','PlayStation 2 GS','eye','amber','ngsf','Amber',640,360,'The iris turns from turquoise to amber.','A golden eye above a mountain lake'],
+  ['Prism','PSP Graphics Engine','prism','solar','ngef','Solar',480,272,'The crystal changes color while the spectrum stays fixed.','A prism splitting light above the skyline'],
+  ['The Pyramid','Game Boy Advance','night','dawn','nagb','Dawn',240,160,'Dawn changes the sky behind the pyramid and the eye.','A floating eye above a stepped brick pyramid']
+];
+const get = id => document.getElementById(id);
+const picks = Array.from(document.querySelectorAll('.scene'));
+const views = Array.from(document.querySelectorAll('.variant button'));
+const image = get('original'), edit = get('edited'), frame = get('frame'), stage = get('stage');
+let scene = 0, view = 0;
+function size() {
+  const item = scenes[scene], ratio = item[6] / item[7];
+  const w = Math.floor(Math.min(stage.clientWidth,stage.clientHeight * ratio));
+  frame.style.width = w+'px';
+  frame.style.height = Math.round(w/ratio)+'px';
+  if (image.complete && image.naturalWidth)
+    get('measure').textContent = item[1]+'   ·   '+image.naturalWidth+' × '+image.naturalHeight+'   ·   RGBA8';
+}
+function position() {
+  frame.style.setProperty('--cut',get('cut').value+'%');
+}
+function change(mode) {
+  view = mode;
+  const item = scenes[scene];
+  views.forEach((button,i) => button.setAttribute('aria-pressed',String(i === mode)));
+  frame.classList.toggle('edit',mode === 1);
+  frame.classList.toggle('compare',mode === 2);
+  image.setAttribute('aria-hidden',String(mode === 1));
+  edit.setAttribute('aria-hidden',String(mode === 0));
+  const stem = mode === 0 ? item[2] : item[3];
+  get('picture').href = stem+'.png';
+  get('packet').href = stem+'.'+item[4];
+  get('note').textContent = mode === 2 ? 'Drag the divider to compare. Both downloads use the edited frame.' : item[8];
+}
+function select(index) {
+  scene = index;
+  const item = scenes[scene];
+  picks.forEach((button,i) => button.setAttribute('aria-pressed',String(i === scene)));
+  get('title').textContent = item[0];
+  document.title = item[0]+' · Eye of Providence';
+  get('variation').textContent = get('editTag').textContent = item[5];
+  get('measure').textContent = item[1];
+  get('problem').hidden = true;
+  image.alt = item[9];
+  edit.alt = item[9]+', '+item[5];
+  image.src = item[2]+'.png';
+  edit.src = item[3]+'.png';
+  frame.classList.toggle('pixel',index === 3);
+  get('cut').value = '50';
+  position(); change(view); size();
+}
+picks.forEach((button,i) => button.addEventListener('click',() => select(i)));
+views.forEach((button,i) => button.addEventListener('click',() => change(i)));
+get('cut').addEventListener('input',position);
+window.addEventListener('resize',size);
+if ('ResizeObserver' in window) new ResizeObserver(size).observe(stage);
+image.addEventListener('load',size);
+for (const el of [image,edit]) el.addEventListener('error',() => {get('problem').hidden=false;});
+select(0);
+</script>
+</body>
+</html>

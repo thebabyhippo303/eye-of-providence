@@ -1,0 +1,44 @@
+# Public dependencies and intermediate installations
+/.eop-cache/
+/.eop-build-*/
+/third_party/
+/session-output/
+
+# Out-of-source builds
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/CMakeUserPresets.json
+/compile_commands.json
+__pycache__/
+*.py[cod]
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.log
+/core
+/core.[0-9]*
+
+# Local editors and environments
+/.venv/
+/.idea/
+/.vscode/
+.DS_Store
+
+/dist/
+/eye.png
+/amber.png
+/prism.png
+/solar.png
+/tiles.png
+/morning.png
+/install/
+/outside-build/
+/observatory.png
+/eclipse.png
+/eop-gallery/

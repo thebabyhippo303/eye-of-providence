@@ -1,0 +1,135 @@
+diff --git a/src/dawn/native/vulkan/BackendVk.cpp b/src/dawn/native/vulkan/BackendVk.cpp
+index a526a11..2297deb 100644
+--- a/src/dawn/native/vulkan/BackendVk.cpp
++++ b/src/dawn/native/vulkan/BackendVk.cpp
+@@ -485,7 +485,12 @@ ResultOrError<VulkanGlobalKnobs> VulkanInstance::CreateVkInstance(const Instance
+     appInfo.applicationVersion = 0;
+     appInfo.pEngineName = "Dawn";
+     appInfo.engineVersion = 0;
+-    appInfo.apiVersion = kRequiredVulkanVersion;
++    // Nimbus (fix5): ask for Vulkan 1.3 where the instance has it. A 1.3 driver may leave
++    // VK_EXT_extended_dynamic_state off its extension list (the state is core there: the Android
++    // emulator's driver does), and the core form may only be used by an application that asked
++    // for 1.3. Everything else Dawn uses stays the 1.1 set.
++    appInfo.apiVersion = mGlobalInfo.apiVersion >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3
++                                                                       : kRequiredVulkanVersion;
+ 
+     VkInstanceCreateInfo createInfo;
+     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+diff --git a/src/dawn/native/vulkan/DeviceVk.cpp b/src/dawn/native/vulkan/DeviceVk.cpp
+index 35ad55b..ce9be26 100644
+--- a/src/dawn/native/vulkan/DeviceVk.cpp
++++ b/src/dawn/native/vulkan/DeviceVk.cpp
+@@ -716,7 +716,8 @@ ResultOrError<VulkanDeviceKnobs> Device::CreateDevice(VkPhysicalDevice vkPhysica
+ 
+     // Nimbus: upstream tested Toggle::VulkanUseDynamicRendering here, so the extended dynamic state
+     // feature was not enabled on the VkDevice when only its own toggle was on.
+-    if (IsToggleEnabled(Toggle::VulkanUseExtendedDynamicState)) {
++    if (IsToggleEnabled(Toggle::VulkanUseExtendedDynamicState) &&
++        usedKnobs.HasExt(DeviceExt::ExtendedDynamicState)) {   // fix5: core 1.3 has no feature bit
+         usedKnobs.extendedDynamicStateFeatures = mDeviceInfo.extendedDynamicStateFeatures;
+         featuresChain.Add(&usedKnobs.extendedDynamicStateFeatures);
+     }
+diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+index 40de9b8..95aa878 100644
+--- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
++++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
+@@ -324,8 +324,7 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
+     // the vulkan_use_extended_dynamic_state toggle, see ValidateFeatureSupportedWithTogglesImpl);
+     // the blend part needs three features of VK_EXT_extended_dynamic_state3.
+     // Not offered on SwiftShader: the toggle is forced off there (SetupBackendDeviceToggles).
+-    if (!IsSwiftshader() && mDeviceInfo.HasExt(DeviceExt::ExtendedDynamicState) &&
+-        mDeviceInfo.extendedDynamicStateFeatures.extendedDynamicState == VK_TRUE) {
++    if (!IsSwiftshader() && mDeviceInfo.HasExtendedDynamicState()) {
+         EnableFeature(Feature::NimbusDynamicRenderState);
+         if (mDeviceInfo.HasExt(DeviceExt::ExtendedDynamicState3) &&
+             mDeviceInfo.extendedDynamicState3Features.extendedDynamicState3ColorBlendEnable ==
+@@ -1127,8 +1126,7 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         // Only force-disable when the extension is actually advertised. When it isn't, the generic
+         // availability check below already force-disables the toggle, and force-setting the same
+         // toggle twice trips the DAWN_CHECK(!mForcedToggles.Has(toggle)) in TogglesState::ForceSet.
+-        if (GetDeviceInfo().HasExt(DeviceExt::ExtendedDynamicState) &&
+-            GetDeviceInfo().extendedDynamicStateFeatures.extendedDynamicState == VK_TRUE) {
++        if (GetDeviceInfo().HasExtendedDynamicState()) {
+             deviceToggles->ForceSet(Toggle::VulkanUseExtendedDynamicState, false);
+         }
+     }
+@@ -1292,8 +1290,7 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+     deviceToggles->Default(Toggle::EnableSpirvValidation, true);
+ 
+     // Use ExtendedDynamicState by default if the corresponding extension is available.
+-    if (!GetDeviceInfo().HasExt(DeviceExt::ExtendedDynamicState) ||
+-        GetDeviceInfo().extendedDynamicStateFeatures.extendedDynamicState == VK_FALSE) {
++    if (!GetDeviceInfo().HasExtendedDynamicState()) {
+         deviceToggles->ForceSet(Toggle::VulkanUseExtendedDynamicState, false);
+     } else {
+         deviceToggles->Default(Toggle::VulkanUseExtendedDynamicState, false);
+diff --git a/src/dawn/native/vulkan/VulkanFunctions.cpp b/src/dawn/native/vulkan/VulkanFunctions.cpp
+index fbc868d..fa9ca6f 100644
+--- a/src/dawn/native/vulkan/VulkanFunctions.cpp
++++ b/src/dawn/native/vulkan/VulkanFunctions.cpp
+@@ -396,7 +396,25 @@ MaybeError VulkanFunctions::LoadDeviceProcs(VkInstance instance,
+         GET_DEVICE_PROC(CmdEndRenderingKHR);
+     }
+ 
+-    if (deviceInfo.HasExt(DeviceExt::ExtendedDynamicState)) {
++    if (deviceInfo.extendedDynamicStateCore) {
++        // Nimbus (fix5): core 1.3 names, kept in the EXT-named members (same signatures).
++#define GET_DEVICE_PROC_CORE(name)                                                        \
++    do {                                                                                  \
++        name##EXT = AsVkFn<PFN_vk##name##EXT>(GetDeviceProcAddr(device, "vk" #name));    \
++        if (name##EXT == nullptr) {                                                       \
++            return DAWN_INTERNAL_ERROR(std::string("Couldn't get proc vk") + #name);      \
++        }                                                                                 \
++    } while (0)
++        GET_DEVICE_PROC_CORE(CmdSetCullMode);
++        GET_DEVICE_PROC_CORE(CmdSetDepthCompareOp);
++        GET_DEVICE_PROC_CORE(CmdSetDepthTestEnable);
++        GET_DEVICE_PROC_CORE(CmdSetDepthWriteEnable);
++        GET_DEVICE_PROC_CORE(CmdSetFrontFace);
++        GET_DEVICE_PROC_CORE(CmdSetPrimitiveTopology);
++        GET_DEVICE_PROC_CORE(CmdSetStencilOp);
++        GET_DEVICE_PROC_CORE(CmdSetStencilTestEnable);
++#undef GET_DEVICE_PROC_CORE
++    } else if (deviceInfo.HasExt(DeviceExt::ExtendedDynamicState)) {
+         GET_DEVICE_PROC(CmdSetCullModeEXT);
+         GET_DEVICE_PROC(CmdSetDepthCompareOpEXT);
+         GET_DEVICE_PROC(CmdSetDepthTestEnableEXT);
+diff --git a/src/dawn/native/vulkan/VulkanInfo.cpp b/src/dawn/native/vulkan/VulkanInfo.cpp
+index 17e65bd..ce668fd 100644
+--- a/src/dawn/native/vulkan/VulkanInfo.cpp
++++ b/src/dawn/native/vulkan/VulkanInfo.cpp
+@@ -401,6 +401,12 @@ ResultOrError<VulkanDeviceInfo> GatherDeviceInfo(const PhysicalDevice& device) {
+     vkFunctions.GetPhysicalDeviceFeatures2(vkPhysicalDevice, &features2);
+     info.features = features2.features;
+ 
++    // Nimbus (fix5): see VulkanDeviceInfo::extendedDynamicStateCore. The instance must have been
++    // created for 1.3 too (BackendVk.cpp asks for it whenever the loader offers it).
++    info.extendedDynamicStateCore = !info.extensions[DeviceExt::ExtendedDynamicState] &&
++                                    info.properties.apiVersion >= VK_API_VERSION_1_3 &&
++                                    globalInfo.apiVersion >= VK_API_VERSION_1_3;
++
+     // A Vulkan loader that doesn't know about the VK_KHR_cooperative_matrix could return a null
+     // proc, but still let the device advertise the extension. In that case the extension is
+     // unusable so we disable it.
+diff --git a/src/dawn/native/vulkan/VulkanInfo.h b/src/dawn/native/vulkan/VulkanInfo.h
+index fe27f80..08c955c 100644
+--- a/src/dawn/native/vulkan/VulkanInfo.h
++++ b/src/dawn/native/vulkan/VulkanInfo.h
+@@ -103,6 +103,16 @@ struct VulkanDeviceInfo : VulkanDeviceKnobs {
+     VkPhysicalDeviceMaintenance5Properties propertiesMaintenance5;
+     VkPhysicalDeviceDrmPropertiesEXT drmProperties;
+ 
++    // Nimbus (fix5): the device is Vulkan 1.3 and does not list VK_EXT_extended_dynamic_state:
++    // the state is core, always present, with the commands under their core names.
++    bool extendedDynamicStateCore = false;
++    // The per-draw state of VK_EXT_extended_dynamic_state, by extension or by core 1.3.
++    bool HasExtendedDynamicState() const {
++        return extendedDynamicStateCore ||
++               (HasExt(DeviceExt::ExtendedDynamicState) &&
++                extendedDynamicStateFeatures.extendedDynamicState == VK_TRUE);
++    }
++
+     std::vector<VkQueueFamilyProperties> queueFamilies;
+     std::vector<VkCooperativeMatrixPropertiesKHR> cooperativeMatrixConfigs;
+ 

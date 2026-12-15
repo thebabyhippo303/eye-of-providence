@@ -1,0 +1,234 @@
+{
+  "format": 2,
+  "target": "Linux x86_64",
+  "inputs": [
+    {
+      "name": "dawn",
+      "url": "https://codeload.github.com/encounter/dawn/tar.gz/266c1cf8de969a364afa4fa49311631fc99a881e",
+      "path": "src/dawn",
+      "archive": "dawn.tar.gz",
+      "sha256": "03ca9de39e1b534c9a443ede66ce8fcf61521edfa7d526f9356972241cbd957d",
+      "bytes": 27009539,
+      "install": "renderer/dawn-prebuilt-v20260618.032059-nimbus2-linux-x86_64",
+      "license_basis": "BSD-3-Clause"
+    },
+    {
+      "name": "dav1d",
+      "url": "https://download.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz",
+      "path": "src/dav1d",
+      "archive": "dav1d.tar.xz",
+      "sha256": "401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21",
+      "bytes": 1020760,
+      "install": "dav1d",
+      "license_basis": "BSD-2-Clause"
+    },
+    {
+      "name": "dawn-spirv-headers",
+      "url": "https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/1e770e7de8373a8dd49f23416cf7ca4001d01040",
+      "path": "src/dawn/third_party/spirv-headers/src",
+      "archive": "dawn-spirv-headers.tar.gz",
+      "sha256": "9d6c51923bce1f0fde35b7827b5335689197d604d62e06251860f80322f7ac76",
+      "bytes": 568459
+    },
+    {
+      "name": "dawn-spirv-tools",
+      "url": "https://codeload.github.com/KhronosGroup/SPIRV-Tools/tar.gz/12a6f05b92753f1cbbbc9e13612adc4c7b1c0c72",
+      "path": "src/dawn/third_party/spirv-tools/src",
+      "archive": "dawn-spirv-tools.tar.gz",
+      "sha256": "a52a52478a91423114959fdb25a1e22b85b6782153e73fd77df1a63c553357a7",
+      "bytes": 3508895
+    },
+    {
+      "name": "dawn-vulkan-headers",
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/01393c3df0e5285b54ee6527466513f9e614be94",
+      "path": "src/dawn/third_party/vulkan-headers/src",
+      "archive": "dawn-vulkan-headers.tar.gz",
+      "sha256": "0318fab04bf8b81a4f6920f005985cfbbf68f18d822ccd954ae0ad32214dc5b4",
+      "bytes": 3353476
+    },
+    {
+      "name": "dawn-vulkan-utility-libraries",
+      "url": "https://codeload.github.com/KhronosGroup/Vulkan-Utility-Libraries/tar.gz/8183a0b86632bf1107553eab1e69d7b85d455477",
+      "path": "src/dawn/third_party/vulkan-utility-libraries/src",
+      "archive": "dawn-vulkan-utility-libraries.tar.gz",
+      "sha256": "ad9d405ffe4bda5d436ee79cdcb985d3a79037a911abad40e37594b26b26540c",
+      "bytes": 1340570
+    },
+    {
+      "name": "dawn-abseil-cpp",
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp/+archive/a09ceefd500400d44708586515203b7804b73760.tar.gz",
+      "path": "src/dawn/third_party/abseil-cpp",
+      "archive": "dawn-abseil-cpp.tar.gz",
+      "format": "gitiles",
+      "content_sha256": "125a05e6252efcdd234027d8470117226a9186e408795ef21e1bc2588c242409"
+    },
+    {
+      "name": "dawn-OpenGL-Registry",
+      "url": "https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/9d527dbc81bb76e35ba284fe385ed8a5ddb90cbc/xml/gl.xml",
+      "path": "src/dawn/third_party/OpenGL-Registry/src/xml/gl.xml",
+      "archive": "dawn-OpenGL-Registry-gl.xml",
+      "sha256": "5e5ae64cad4dc4d4d3d122790086a0bb9df41eba53917d0b0fc93890c7c35499",
+      "bytes": 2772806,
+      "format": "file"
+    },
+    {
+      "name": "dawn-EGL-Registry",
+      "url": "https://codeload.github.com/KhronosGroup/EGL-Registry/tar.gz/3d7796b3721d93976b6bfe536aa97bbc4bce8667",
+      "path": "src/dawn/third_party/EGL-Registry/src",
+      "archive": "dawn-EGL-Registry.tar.gz",
+      "sha256": "f303c6a9248081e73c20a41fe9cc5b97c428bc0716286c5bb33551e65306015e",
+      "bytes": 3372449
+    },
+    {
+      "name": "dawn-webgpu-headers",
+      "url": "https://codeload.github.com/webgpu-native/webgpu-headers/tar.gz/bf8ddb91dc38ea11ec1b727dae1fa965c4207d22",
+      "path": "src/dawn/third_party/webgpu-headers/src",
+      "archive": "dawn-webgpu-headers.tar.gz",
+      "sha256": "52482459858e6e90a85a4cf655732ce0141986a74ed09476c7ebc00c65e13ac9",
+      "bytes": 120709
+    },
+    {
+      "name": "SDL3",
+      "url": "https://codeload.github.com/libsdl-org/SDL/tar.gz/refs/tags/release-3.4.10",
+      "path": "renderer/SDL3-3.4.10",
+      "archive": "SDL3.tar.gz",
+      "sha256": "0dc11d980ba17250200718fa4e28011da293f27ed92f92203afffe396811f307",
+      "bytes": 15824058,
+      "installed": {
+        "files": 2192,
+        "tree_sha256": "fb9a1bd221bf7e6d2b9a633aee33d9ac5b3a6921295dd676200185edaf9dad9a",
+        "license_basis": "Zlib"
+      }
+    },
+    {
+      "name": "abseil",
+      "url": "https://codeload.github.com/abseil/abseil-cpp/tar.gz/refs/tags/20240722.0",
+      "path": "renderer/abseil-cpp-20240722.0",
+      "archive": "abseil.tar.gz",
+      "sha256": "f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3",
+      "bytes": 2242861,
+      "installed": {
+        "files": 1538,
+        "tree_sha256": "b6b26a7089a9d06f6530aa8776d2c97c510dc8606566473274f5cf0ad17c6d4d",
+        "license_basis": "Apache-2.0"
+      }
+    },
+    {
+      "name": "fmt",
+      "url": "https://codeload.github.com/fmtlib/fmt/tar.gz/refs/tags/12.1.0",
+      "path": "renderer/fmt-12.1.0",
+      "archive": "fmt.tar.gz",
+      "sha256": "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea",
+      "bytes": 711419,
+      "installed": {
+        "files": 128,
+        "tree_sha256": "ba0cfa2a9c50599b7aecf832a3c05ea596cc1369386ffa1b34dd3d571031644c",
+        "license_basis": "MIT (optional exception)"
+      }
+    },
+    {
+      "name": "imgui",
+      "url": "https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b-docking",
+      "path": "renderer/imgui-1.91.9b-docking",
+      "archive": "imgui.tar.gz",
+      "sha256": "466fdef9b18de15f0bb6e288e3d00ffa3d82200ec458ce5e4f724a161d9528a5",
+      "bytes": 2006500,
+      "installed": {
+        "files": 243,
+        "tree_sha256": "7de15eec9d4d1b89dec8e9c663cedcb5409ee92dc628a0b29c2615eeef0c4405",
+        "license_basis": "MIT"
+      }
+    },
+    {
+      "name": "sqlite",
+      "url": "https://sqlite.org/2026/sqlite-amalgamation-3510300.zip",
+      "path": "renderer/sqlite-amalgamation-3510300",
+      "archive": "sqlite.zip",
+      "sha256": "acb1e6f5d832484bf6d32b681e858c38add8b2acdfd42ac5df24b8afb46552b4",
+      "bytes": 2876305,
+      "installed": {
+        "files": 4,
+        "tree_sha256": "20730418f8384360b277005e0513a180f105734d6fd99d6077888ee46315280e",
+        "license_basis": "public domain"
+      }
+    },
+    {
+      "name": "tracy",
+      "url": "https://codeload.github.com/wolfpld/tracy/tar.gz/6789e7d6f9a65ec98926b602097a33a9676d2606",
+      "path": "renderer/tracy-6789e7d6f9a65ec98926b602097a33a9676d2606",
+      "archive": "tracy.tar.gz",
+      "sha256": "ebfe4fb50d7c254901979355c80a7d4cd33624aa2ec0fe90b3b238153cd5d69b",
+      "bytes": 5650539,
+      "installed": {
+        "files": 450,
+        "tree_sha256": "d0f145a5d4bda4837e22dee20e26793e488aa7a460b7397c1fd79d9dc1805860",
+        "license_basis": "BSD-3-Clause"
+      }
+    },
+    {
+      "name": "xxHash",
+      "url": "https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.3",
+      "path": "renderer/xxHash-0.8.3",
+      "archive": "xxHash.tar.gz",
+      "sha256": "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80",
+      "bytes": 1147630,
+      "installed": {
+        "files": 87,
+        "tree_sha256": "e5a779b901f27d027dbaac8297eba6e47c4cf72e6f31f662154c3adb203e4bd2",
+        "license_basis": "BSD-2-Clause"
+      }
+    }
+  ],
+  "patches": [
+    {
+      "path": "patches/SDL3-3.4.10.android-surface-lock.patch",
+      "sha256": "fd8453b091d961611ccdeecffe6d9f810e957e4a6a6fa6ab9c74abe9b8c6b9af",
+      "package": "SDL3"
+    },
+    {
+      "path": "patches/dawn/nimbus1-linux-x86_64.patch",
+      "sha256": "72f4df73ccedfaabb5d12a5ad963c2014d653f4815e545012fed2bb7317996a7",
+      "package": "dawn"
+    },
+    {
+      "path": "patches/dawn/nimbus2.patch",
+      "sha256": "4ab8907d4d9b42df220812f63fd6f69b6efb3c8b28fde6743a8ec9adcc580c5b",
+      "package": "dawn"
+    },
+    {
+      "path": "patches/dawn/nimbus2-fix5.patch",
+      "sha256": "6f901f10981793e0d794db274a2c9c7573d4191819bc5120d7fbb12af6432b08",
+      "package": "dawn"
+    }
+  ],
+  "dawn_patched_sha256": {
+    "docs/dawn/features/nimbus_dynamic_render_state.md": "90f00f967bc5705fb65f76b36c5d848736b07df67582393cd56495dcf90ebd82",
+    "src/dawn/dawn.json": "6300e383e9c29391b282e63ff58582cf1c299b44c115dfe535b0187ad498c51e",
+    "src/dawn/native/CommandBufferStateTracker.cpp": "29934b29d697d3d02b98f5b897872b62257b1a3627ab0526722d34a1e440ee8d",
+    "src/dawn/native/CommandBufferStateTracker.h": "4d10af62c0cdd54b2a9d458609a84da0c9cafafe43cbb0650ff3da0d9114644a",
+    "src/dawn/native/Commands.cpp": "8d147f5b2b258d4d48c392a07308affe691c47c2b6c42923746e1e91bdc37709",
+    "src/dawn/native/Commands.h": "85cdaef85c4f1c84bd0f2d70bcca1799683702c7e12dc3bb81bf6d98a1193618",
+    "src/dawn/native/Features.cpp": "7076b633842d433e94e16ea09f39128009b6d899cccf84409efb83c96ca58f1a",
+    "src/dawn/native/RenderPassEncoder.cpp": "25ced1a98d78898eb2d88597c4149a2a54f7709930ee6a5c675126a315bfd2c2",
+    "src/dawn/native/RenderPassEncoder.h": "fcc70196f934d06045fa6bccf93ab7323b54a34b992b97a63daf3880923d933f",
+    "src/dawn/native/opengl/CommandBufferGL.cpp": "c35d8150465345ffb68bee86ddfd12fef2f3f843a0374afe7f93364782795058",
+    "src/dawn/native/opengl/PhysicalDeviceGL.cpp": "6f0ac4bbdc126d285342dc1f9e4085822d91916510732c6ba34bdf12c8a53766",
+    "src/dawn/native/opengl/RenderPipelineGL.cpp": "a4917c7ea22aea4ad1f8ae0e87004f3f02c90497d02c867d33cf7cb52b1f7b03",
+    "src/dawn/native/opengl/RenderPipelineGL.h": "4e8804d7e3938739c9e9cd598c6de347dff2a214395c03360545450d5c1f4827",
+    "src/dawn/native/opengl/SwapChainEGL.cpp": "683c77d0da9cfa41dd0a70ea5ffa927c03daa2e0a5c5121e28220b0582c88dae",
+    "src/dawn/native/vulkan/BackendVk.cpp": "65398ed4c92bd2c19d72829c379e6bc9bce2dbbf0b8deedfe095901ebafcc88e",
+    "src/dawn/native/vulkan/CommandBufferVk.cpp": "0d634fe50b62d86746f54241cdf7dbf8388f9324cd8df5900aafb280c9dca159",
+    "src/dawn/native/vulkan/ComputePipelineVk.h": "7dc735730e9664d5b9934b34d4421a142537e8c166812519fa3aae93074d2bb6",
+    "src/dawn/native/vulkan/DeviceVk.cpp": "f46fc62031872f01991564454e2113181e628f2a75309bbb809590b2deaf5aa8",
+    "src/dawn/native/vulkan/PhysicalDeviceVk.cpp": "fbca537d9e18ece3d3c445338c87c9147903a7883e6d2b10f5f1fb0bf4295fd4",
+    "src/dawn/native/vulkan/RenderPipelineVk.cpp": "d9ae3d3ee131530039f0ac83511cfe237a3607a5405a6bc94fdd5e8dfb476364",
+    "src/dawn/native/vulkan/RenderPipelineVk.h": "427108fa71faef600c9b65174c01088a86cf8d9749c7439a46378e0252b84c6c",
+    "src/dawn/native/vulkan/VulkanExtensions.cpp": "f9fe98da761b5545fca76740b0d22587c2eab88b5bc774123b376bc1599bca23",
+    "src/dawn/native/vulkan/VulkanExtensions.h": "5bee431ac02bcfb7cd36ad227756c26955c8078bb36008f2d282b60cde030eea",
+    "src/dawn/native/vulkan/VulkanFunctions.cpp": "fbe87eca0f840f1c578d79f0ea941563ab343a5756f95104a45e2892cdae28b4",
+    "src/dawn/native/vulkan/VulkanFunctions.h": "39ce37335c55adafe50afafe00627998770a9c926a18674b64177b841b255fe4",
+    "src/dawn/native/vulkan/VulkanInfo.cpp": "7fd5c872596d1f144a7ad503c937214cc5bbcb5e8cd607edc1238b3986e2d9bb",
+    "src/dawn/native/vulkan/VulkanInfo.h": "0a0750b994274722b538b6d7619f14f41fc76ae53bc98688e1a166399fa06821",
+    "src/dawn/wire/SupportedFeatures.cpp": "a557a1e1e21d9eb59d269f19cc7fd4263444337ebaf6d3a65e8324ff2613fd38"
+  }
+}
