@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
+find_package(Threads REQUIRED)
 add_executable(eop_public_host tests/public_host.cpp)
 target_compile_features(eop_public_host PRIVATE cxx_std_17)
-target_link_libraries(eop_public_host PRIVATE EyeOfProvidence::Renderer PNG::PNG)
+target_link_libraries(eop_public_host PRIVATE EyeOfProvidence::Renderer PNG::PNG Threads::Threads)
 add_test(NAME public_api_without_gpu COMMAND eop_public_host)
 set_tests_properties(public_api_without_gpu PROPERTIES
   ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/no-driver.json;VK_ICD_FILENAMES=${CMAKE_CURRENT_BINARY_DIR}/no-driver.json"

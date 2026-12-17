@@ -11,6 +11,19 @@ The C API has two stages. A producer converts graphics commands or changing vide
 
 The GameCube renderer also has a live [typed command client](examples/gx_session_host.c) that presents directly to a window.
 
+## Overlap frame rendering with host work
+
+[frame_queue.h](include/providence/frame_queue.h) is an optional, header-only POSIX adapter for C and C++ hosts using the offscreen API. Link the host with `-pthread`. The public library stays at API version 3. The queue can hold one immutable packet, which lets the host prepare the next frame while the worker submits and reads the current one.
+
+Initialize an `EopFrameQueue` at a stable address with `eop_queue_init(&queue, 1)`. Check its return value if you need to distinguish the worker from the synchronous fallback. Use `0` for the second argument to request synchronous mode. Both modes accept the same operations.
+
+1. Send the packet using `eop_queue_send(&queue, ctx, data, size, field, visible)`. Pass zero for `visible` when a picture is optional during startup. A busy queue refuses a second send.
+2. Keep the packet and context alive. Leave the packet unchanged and give the worker exclusive use of the context. Poll `eop_queue_receive(&queue, 0)` or wait with `eop_queue_receive(&queue, 1)`. A null result means no completed packet is available. An error is in the returned result's `error` array, since the renderer's last error is thread-local.
+3. Release the input packet after receipt. For an accepted result with `valid` set, use `width`, `height` and `pixels` before the next send, or call `eop_queue_swap_pixels` to keep the picture for display. The swap exchanges a caller-owned allocation for the completed one. Begin with a null pointer and zero capacity. Free the final front buffer yourself.
+4. Call `eop_queue_destroy` before closing the context. This waits for pending work and releases queue-owned storage. The input packet always remains the host's responsibility.
+
+[The public host test](tests/public_host.cpp) compares both modes to direct rendering on all four consoles. It checks refusal, the previous picture after an error and shutdown with an outstanding frame.
+
 ## Try the installed clients
 
 Run these commands from the root of the unpacked Linux package. The first three producers verify pixels and write one reusable example packet each. Replay writes a PNG from each packet. The included GameCube packet is ready to render.
