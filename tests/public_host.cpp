@@ -131,6 +131,20 @@ void replay(const char* console, const char* input, const char* edited, const ch
   wrong[0] ^= 0x40;
   refused(eop_submit(ctx.get(), wrong.data(), wrong.size()));
   auto first = draw(ctx.get(), source, width, height);
+  if (!std::strcmp(console, "psp")) {
+    // The 480-pixel rows have 128 bytes of GPU padding. Exercise a second
+    // read of the same picture and the same staging buffer with an odd address.
+    Bytes guarded(first.size() + 2, 0xa7);
+    for (int i = 0; i < 3; ++i) {
+      std::fill(guarded.begin() + 1, guarded.end() - 1, 0x31);
+      require(eop_read_rgba8(ctx.get(), guarded.data()+1, first.size(), &w, &h),
+              "Repeated PSP readback failed.");
+      require(w == width && h == height && guarded.front() == 0xa7 && guarded.back() == 0xa7,
+              "PSP readback overwrote a guard byte or returned incorrect dimensions.");
+      require(std::equal(first.begin(), first.end(), guarded.begin()+1),
+              "Unaligned PSP readback changed the picture.");
+    }
+  }
   if (!std::strcmp(console,"ps2")) gs_layouts(ctx.get(),source,width,height,first);
   if (!std::strcmp(console,"gc")) {
     gc_copies(ctx.get(),source,width,height,first);

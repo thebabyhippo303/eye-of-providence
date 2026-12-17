@@ -162,6 +162,9 @@ class GeRenderer {
 
   // Tools/tests: synchronous readbacks (wait on `instance`). The picture, or a target region in logical pixels at scale.
   bool read_picture(const wgpu::Instance& instance, std::vector<uint8_t>* rgba, unsigned* w, unsigned* h);
+  // Opaque RGBA8 for the public offscreen host. The regular picture and
+  // target paths keep the original alpha for renderer diagnostics.
+  bool read_picture_opaque(const wgpu::Instance& instance, void* dst, size_t capacity);
   bool read_target(const wgpu::Instance& instance, uint32_t fb_addr, uint32_t psm, uint32_t stride, unsigned x, unsigned y,
                    unsigned w, unsigned h, std::vector<uint8_t>* rgba);
   // Internal scale of a target (1 for bit-consumed index targets, see NOTES-GECORE.md) and whether its bits are consumed.
