@@ -35,6 +35,7 @@ typedef struct NgeMem {
   uint64_t (*write_version)(void* user, uint32_t addr, uint32_t n);
 } NgeMem;
 
+#define NGE_HAS_REPEAT_DISPLAY 1
 typedef struct NgeOptions {
   uint8_t  console, view;
   uint8_t  patch_passthrough;      /* 1: BEZIER/SPLINE become NGE_DRAW control-point draws; 0 (default): loud NGE_UNSUPPORTED */
@@ -45,6 +46,8 @@ typedef struct NgeOptions {
   uint8_t  repeat_by_hash;         /* 1: a field whose records+blob hash equals the previous sealed field's is flagged NGE_FRAME_REPEAT (the game
                                     *    re-submits the same display list on the second 60 Hz field of each 30 Hz tick; the picture is identical,
                                     *    so the renderer re-presents instead of re-rendering). 0 (default): only empty fields are repeats. */
+  uint8_t  repeat_display;         /* 1: mark matching, command-free display fields NGE_FRAME_REPEAT.
+                                    *    Invalidate memory after replacing the consumer or loading RAM. */
 } NgeOptions;
 
 typedef enum NgeRunResult {

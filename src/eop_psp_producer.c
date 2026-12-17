@@ -54,6 +54,7 @@ int eop_psp_producer_reset(EopPspProducer* p) {
   mem.user = p;
   NgeOptions opt = {0};
   opt.max_cmds_per_run = p->budget;
+  opt.repeat_display = 1;
   opt.patch_passthrough = 1;  /* the GE renderer tessellates Bezier and spline controls */
   NgeDecoder* fresh = nge_dec_create(&mem, &opt);
   if (!fresh) return error(p, "Cannot allocate PSP GE decoder.");

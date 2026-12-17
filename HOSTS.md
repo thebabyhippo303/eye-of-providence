@@ -64,6 +64,10 @@ The producer copies an `EopPspMemory` callback table. The host owns the mapped g
 
 Start each list with `eop_psp_producer_list`. A stall stops before the next command at that address. Advance the stall or clear it with `eop_psp_producer_resume`. A yield returns control after the command budget. On a pause, drain the SIGNAL or FINISH events, handle the callback in the host, then resume. A completed list leaves its register state in the producer. Supply a display address, stride, pixel format, field and sequence to `eop_psp_producer_finish`.
 
+When a field contains no new GE commands and repeats the same display address, stride and format, the PSP producer sets `NGE_FRAME_REPEAT`. The display record and current field number are still available. Hosts that retain their previously presented picture may reuse it on those fields. Change the display address, stride or format and the producer will request a fresh presentation. The first display after a reset also requests a fresh presentation. If you use the in-tree decoder directly, enable `NgeOptions.repeat_display` and call `nge_dec_invalidate_mem` when replacing the consumer or restoring memory.
+
+The PSP offscreen reader reuses a per-context staging buffer after a successful unmap. `eop_read_rgba8` writes opaque pixels directly into the supplied destination, which can be unaligned. Keep a buffer sized to the returned dimensions across calls. The renderer's internal GE target reads still preserve alpha.
+
 ## GBA
 
 Start each frame with `eop_gba_producer_begin`. Feed lines 0 through 159 in order. Each line supplies 96 KiB of VRAM, a 1 KiB palette, 1 KiB of OAM, the I/O register bytes defined in `agb_frame.h` and a machine tick. The producer coalesces unchanged state into spans. Changing DISPSTAT or VCOUNT alone leaves a span intact.
