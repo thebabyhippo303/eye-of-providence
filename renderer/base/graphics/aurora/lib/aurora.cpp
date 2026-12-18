@@ -146,7 +146,7 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   // The Vulkan path remains the first choice.
 
   if (!windowCreated && (selectedBackend == BACKEND_VULKAN || selectedBackend == BACKEND_AUTO)) {
-    Log.warn("Vulkan cannot run Nimbus on this device: trying OpenGL ES");
+    Log.warn("Trying OpenGL ES after Vulkan failed");
     selectedBackend = BACKEND_OPENGLES;
     if (window::create_window(selectedBackend)) {
       if (webgpu::initialize(selectedBackend)) {
@@ -174,14 +174,14 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   }
 
   if (!windowCreated) {
-    // AOT precompile: no backend that can run Nimbus started (webgpu::initialize logged why for each one tried).
+    // AOT precompile: no compatible backend started (webgpu::initialize logged why for each one tried).
     static const char* const kNoBackend =
-        "Nimbus could not start graphics on this device.\n\n"
+        "Eye of Providence could not start graphics on this device.\n\n"
         "It needs a graphics driver with Vulkan and the extension VK_EXT_extended_dynamic_state"
         ". OpenGL and Direct3D are not supported.\n\nUpdate the graphics driver and start the game again.";
     Log.error("{}", kNoBackend);
 #if !defined(__ANDROID__)
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Nimbus", kNoBackend, nullptr);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Eye of Providence", kNoBackend, nullptr);
 #endif
   }
   ASSERT(windowCreated, "Error creating window: {}", SDL_GetError());

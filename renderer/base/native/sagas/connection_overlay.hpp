@@ -3,6 +3,7 @@
 #pragma once
 #include "connection_overlay.h"
 #include <imgui.h>
+#include "providence_art.hpp"
 #include <algorithm>
 #include <cmath>
 namespace nimbus::sagas {
@@ -15,8 +16,8 @@ inline void draw_connection_notice(NimbusConnectionNotice n) {
  const float width=h+pad*3+text.x,height=std::max(h,text.y)+pad*2;
  const ImVec2 p{(display.x-width)*.5f,20.f*scale},c{p.x+pad+h*.5f,p.y+height*.5f};
  ImDrawList* dl=ImGui::GetForegroundDrawList();
- const ImU32 color=n.icon==NIMBUS_CONNECTION_DROP?IM_COL32(255,125,112,255):n.icon==NIMBUS_CONNECTION_SYNC?IM_COL32(115,195,255,255):IM_COL32(255,209,111,255);
- dl->AddRectFilled(p,{p.x+width,p.y+height},IM_COL32(12,17,25,225),7.f*scale);
+ const ImU32 color=n.icon==NIMBUS_CONNECTION_DROP?IM_COL32(255,151,143,255):n.icon==NIMBUS_CONNECTION_SYNC?eop::art::mint:eop::art::gold;
+ dl->AddRectFilled(p,{p.x+width,p.y+height},IM_COL32(9,14,37,235),7.f*scale);
  const float r=h*.45f,t=2.5f*scale;
  if(n.icon==NIMBUS_CONNECTION_PAUSE){
   dl->AddRectFilled({c.x-r*.65f,c.y-r},{c.x-r*.2f,c.y+r},color);

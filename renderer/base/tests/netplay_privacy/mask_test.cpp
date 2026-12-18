@@ -1,7 +1,6 @@
 // Copyright (c) 2026 The Nimbus Project.
 // SPDX-License-Identifier: GPL-3.0-only
 // GS  unit check of NetplayView::mask_addresses (netplay_ui.hpp): no address-shaped text from user/netplay.status reaches the menu.
-#include "retro_theme.hpp"
 #include "netplay_ui.hpp"
 #include <cstdio>
 int main(){ int bad=0; auto t=[&](const char* in,const char* want){auto got=nimbus::sagas::NetplayView::mask_addresses(in);bool ok=got==want;bad+=!ok;std::printf("%s | %s -> %s\n",ok?"ok  ":"FAIL",in,got.c_str());};

@@ -1127,8 +1127,8 @@ bool initialize(AuroraBackend auroraBackend) {
   const bool testRefuse = false;
 #endif
   if (backend != wgpu::BackendType::Null && (testRefuse || !g_adapter.HasFeature(wgpu::FeatureName::NimbusDynamicRenderState))) {
-    Log.error("Refusing {} on {}: it has no per-draw render state. Nimbus needs Vulkan with VK_EXT_extended_dynamic_state, or "
-              "OpenGL / OpenGL ES; Direct3D is not supported.",
+    Log.error("Refusing {} on {}: it has no per-draw render state. "
+              "Eye of Providence needs Vulkan with VK_EXT_extended_dynamic_state.",
               magic_enum::enum_name(g_adapterInfo.backendType), adapterName);
     g_adapterInfo = {};
     g_adapter = {};

@@ -24,6 +24,26 @@ Both window clients show the [animated eye over the lake](../renderer/base/nativ
 
 If your host prepares memory after opening the window, open with `NULL, 0` and call `sagas_gx_loading_progress(window, "Loading geometry", 0.37)` as work advances. A negative fraction displays a moving indicator until you know the total. Attach RAM with `sagas_gx_graphics_attach_ram` and call `sagas_gx_loading_wait` when the host is ready. Shader and HD texture work have separate counters when those jobs are present. Offscreen replay never draws this screen.
 
+## In-session controls
+
+Press **F1** or **Escape** in either window client to open the renderer menu. The eye, lake and stars come from the [same drawing code](../renderer/base/native/sagas/providence_art.hpp) as the startup scene. Hosts can supply their game title through `NIMBUS_GAME_TITLE`. The menu works without a title, a launcher or an image pack.
+
+![The Eye of Providence Performance page](gx-menu.png)
+
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Open or resume | F1 or Escape | Menu button |
+| Change page | [ or ] | Left or right shoulder |
+| Move and select | Arrow keys and Enter | D-pad and A |
+| Adjust a value | Left or right arrow | Left or right on the D-pad |
+| Go back | Backspace | B |
+
+**F3** toggles the performance overlay. A fresh standalone session starts with the picture clear. Pressing F3 with no rows selected shows an FPS readout for that session. Press it again to hide the readout. This shortcut leaves the saved selection alone.
+
+![Compact FPS readout over the included observatory scene](gx-fps.png)
+
+Open **Performance** to select frame rate, speed, maximum speed, thread loads, frame time, screen rate and internal resolution. Choose the corner and size there too. The menu reads and writes the existing `user/settings.ini` and `user/performance.ini` under the host's output directory. Some values come from the host. A dash means there is no sample yet. The overlay hides while the menu is open.
+
 ## Typed command flow
 
 1. Include `providence/gx_session.h` and `providence/gx_api.h`. Request the function table with `nimbus_gx_api(NIMBUS_GX_API_VERSION)`. Check the result, version and size before dereferencing it.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 // dev_vpads.hpp (2.2 LOCALPLAY lane, DEV / TEST ONLY): virtual gamepads for headless two-player proofs on machines where uinput is not allowed
-// (the mini PC play-test rules forbid sudo). NIMBUS_DEV_VPADS=FILE attaches two SDL virtual GAMEPADS ("Nimbus test pad 1/2") at input start
+// (the mini PC play-test rules forbid sudo). NIMBUS_DEV_VPADS=FILE attaches two SDL virtual GAMEPADS ("EoP test pad 1/2") at input start
 // and a thread follows FILE (it is read from the start and then tailed, so every process that opens it applies the same commands to its own
 // pads, e.g. both consoles of a PSP LOCAL 2 PLAYERS session):
 //   "<pad 1|2> <A|B|X|Y|LB|RB|BACK|START|GUIDE|LS|RS|UP|DOWN|LEFT|RIGHT> <0|1>"   button state
@@ -31,7 +31,7 @@ inline void dev_vpads_start() {
   for (int i = 0; i < 2; i++) {
     SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
     d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; d.vendor_id = 0x4E42; d.product_id = std::uint16_t(0x5001 + i);
-    d.name = i ? "Nimbus test pad 2" : "Nimbus test pad 1";
+    d.name = i ? "EoP test pad 2" : "EoP test pad 1";
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
     if (!id) { std::fprintf(stderr, "[dev-vpads] cannot attach virtual pad %d: %s\n", i + 1, SDL_GetError()); return; }
     pads[i] = SDL_OpenJoystick(id); SDL_Delay(50);

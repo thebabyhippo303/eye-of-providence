@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.25)
-project(EyeOfProvidence VERSION 0.1.0 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
+project(EyeOfProvidence VERSION 0.1.1 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
 include(CTest)
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 set(EOP_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH "Directory containing renderer/ and dav1d/")
@@ -45,6 +45,7 @@ if(NOT TARGET sagas_live_graphics)
   message(FATAL_ERROR "Eye of Providence requires the shared module and all four console paths.")
 endif()
 add_library(EyeOfProvidence::Renderer ALIAS sagas_live_graphics)
+target_compile_definitions(sagas_live_graphics PRIVATE EOP_RENDERER_VERSION="${PROJECT_VERSION}")
 
 option(EOP_TEST_GPU "Run offscreen validation on a hardware Vulkan device" OFF)
 option(EOP_TEST_GX_WINDOWS "Also exercise a GX window on the current display" OFF)
@@ -104,6 +105,12 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_features(eop_loading_screen_test PRIVATE cxx_std_20)
   target_link_libraries(eop_loading_screen_test PRIVATE imgui)
   add_test(NAME loading_screen COMMAND eop_loading_screen_test)
+
+  add_executable(eop_menu_test tests/menu.cpp)
+  target_compile_features(eop_menu_test PRIVATE cxx_std_20)
+  target_compile_definitions(eop_menu_test PRIVATE NIMBUS_FINAL_RELEASE=1)
+  target_link_libraries(eop_menu_test PRIVATE imgui ${CMAKE_DL_LIBS})
+  add_test(NAME menu_and_overlay COMMAND eop_menu_test)
 endif()
 
 target_include_directories(sagas_live_graphics PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")

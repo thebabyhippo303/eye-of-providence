@@ -514,7 +514,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  IdleMeter gx_idle_ns,decode_idle_ns,gpu_idle_ns;double load_gx_thread=0,load_decode=0;  // the two halves of load_gx (LIVE.json)
  std::uint64_t sample_gx_idle=0,sample_decode_idle=0,sample_gpu_idle=0;double load_gx=-1,load_gpu=-1;
  std::atomic<double> host_cpu_busy{-1},host_gpu_wait{-1};  // CPU thread's own busy share, and how long it blocked on the GPU
- std::atomic<double> game_fps=0,game_vps=0,game_speed=0;
+ std::atomic<double> game_fps=0,game_vps=0,game_speed=-1;
  // HUD fps = game frames per second, game-agnostic, no fallback: a present counts its own buffer's new display
  // copies (shown_frames.hpp). Every new picture on screen arrives through exactly one EFB->XFB copy to the buffer
  // being shown. Single-buffer games never flip the XFB address (Sagas 00664aa0, Budokai 2 00674fc0), and Sagas makes
@@ -552,7 +552,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
    ip_pace_sample(metrics().fps,load_gpu);
    menu.bench.sample(metrics(),menu.open);}
   // F3 hides the overlay only; the menu and its messages still draw.
-  if(hud_enabled
+  if(hud_enabled && !menu.open && (hud.quick_fps || hud.has_rows())
 #if defined(__ANDROID__)
    &&!touch.edit
 #endif
@@ -563,7 +563,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   if(menu.multiplayer_now()&&!fast_forward&&controls.speed!=1.0)controls.speed=1.0;   // 100 % in multiplayer (a saved single-player speed never carries into a session)
   bench_ctl_poll();menu.update_aspect();NIMBUS_PSP_TEXT_MENU_SYNC menu.draw(metrics());NIMBUS_PSP_TEXT_MENU_SYNC update_pause();
 #if defined(__ANDROID__)
-  { static const bool touch_draw=!(std::getenv("NIMBUS_TOUCH_DRAW")&&std::getenv("NIMBUS_TOUCH_DRAW")[0]=='0'); touch.iconTex=menu.touch_icon; if(touch_draw)touch.draw(menu.open); }   // 2.0 TOUCH: the Nimbus mark (settings_menu.hpp uploads it)   // NIMBUS_TOUCH_DRAW=0: perf A/B (controller play)
+  { static const bool touch_draw=!(std::getenv("NIMBUS_TOUCH_DRAW")&&std::getenv("NIMBUS_TOUCH_DRAW")[0]=='0'); if(touch_draw)touch.draw(menu.open); }   // NIMBUS_TOUCH_DRAW=0: perf A/B (controller play)
   if(!touch.edit)
 #endif
   s::draw_connection_notice(nimbus_connection_notice(menu.netplay.active(),menu.netplay.last.state,controls.paused));
@@ -571,7 +571,9 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  // The host reports the game CPU thread's headroom; the renderer threads'
  // loads give theirs. The maximum speed is the slowest stage's.
  s::HudMetrics metrics(){
-  s::HudMetrics m;m.fps=shown_fps;m.speed=game_speed.load();m.vi_rate=present_hz;
+  s::HudMetrics m;m.fps=shown_fps;m.vi_rate=present_hz;
+  const double rate=game_speed.load();
+  m.speed_reported=rate>=0;m.speed=std::max(0.0,rate);
   {const double hfps=game_fps.load();if(!fast_forward&&controls.speed==1.0&&m.speed>0.0&&m.speed<0.85&&hfps>0.0&&m.fps>hfps*1.25)m.fps=hfps;}
   if(NpStats ns;np_stats.take(ns))menu.netplay.note(ns);   // one relaxed load per frame when nothing arrived
   if(menu.netplay.active()){m.np_active=true;const NpStats& L=menu.netplay.last;m.np_ping=L.ping_ms;m.np_p95=L.ping_p95_ms;m.np_delay=L.delay_fields;
@@ -617,7 +619,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   if(action=="fullscreen")return true;   /* Android stays full screen */
 #endif
   if(action=="fullscreen"){const int f=!menu.settings.get("fullscreen",0);menu.settings.set("fullscreen",f);aurora::window::set_fullscreen(f!=0);return true;}
-  if(action=="overlay"){hud_enabled=!hud_enabled;return true;}
+  if(action=="overlay"){hud.toggle(hud_enabled);return true;}
   if(action=="classic"){menu.toggle_classic();return true;}
   if(action=="texture_pack"){menu.look=s::SettingsMenu::Look::Settings;const bool on=!aurora::gfx::gxcore::texture_pack_enabled();menu.settings.set("texture_pack",on?1:0);aurora::gfx::gxcore::set_texture_pack_enabled(on);menu.show_toast("Textures - "+menu.graphics_summary());return true;}
   if(action=="save_state"||action=="load_state"){   // 2.2 MENU B19 (2026-11-16): a request only where a host answers it, never in a multiplayer session (no stray flags)
@@ -2320,7 +2322,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   // SAGAS_RESOURCES: folder of the bundled pipeline seed (initial_pipeline_cache.db), set by the host.
   if(const char* res=std::getenv("SAGAS_RESOURCES");res&&*res)c.resourcesPath=res;
   else if(const char* man=std::getenv("NIMBUS_PIPELINE_MANIFEST");man&&*man)c.resourcesPath=man;   // 2.0 GS B3: the game's manifest folder holds the aurora seed (initial_pipeline_cache.db), gecore.bin and gscore.bin
-  c.userPath=user.c_str();c.cachePath=cache.c_str();c.desiredBackend=BACKEND_VULKAN;if(backend=="gl"||backend=="gles")std::fprintf(stderr,"SAGAS GX: OpenGL was asked for (%s): Nimbus 2.0 runs on Vulkan only; starting on Vulkan\n",backend.c_str());   /* AOT: "d3d12" is no longer a backend (refused). 2.0: neither is OpenGL / OpenGL ES */c.msaa=1;c.maxTextureAnisotropy=1;c.windowWidth=640;c.windowHeight=480;c.windowPosX=-1;c.windowPosY=-1;{const char* w=std::getenv("SAGAS_WINDOW");unsigned ww=0,wh=0;int wx=-1,wy=-1;if(w&&std::sscanf(w,"%ux%u+%d+%d",&ww,&wh,&wx,&wy)>=2&&ww>=160&&wh>=120){c.windowWidth=ww;c.windowHeight=wh;if(wx>=0&&wy>=0){c.windowPosX=wx;c.windowPosY=wy;}}}c.logLevel=LOG_INFO;c.pauseOnFocusLost=kPauseOnFocusLost;c.vsync=false;
+  c.userPath=user.c_str();c.cachePath=cache.c_str();c.desiredBackend=BACKEND_VULKAN;if(backend=="gl"||backend=="gles")std::fprintf(stderr,"Eye of Providence: requested %s, using the Vulkan backend\n",backend.c_str());   /* AOT: "d3d12" is no longer a backend (refused). 2.0: neither is OpenGL / OpenGL ES */c.msaa=1;c.maxTextureAnisotropy=1;c.windowWidth=640;c.windowHeight=480;c.windowPosX=-1;c.windowPosY=-1;{const char* w=std::getenv("SAGAS_WINDOW");unsigned ww=0,wh=0;int wx=-1,wy=-1;if(w&&std::sscanf(w,"%ux%u+%d+%d",&ww,&wh,&wx,&wy)>=2&&ww>=160&&wh>=120){c.windowWidth=ww;c.windowHeight=wh;if(wx>=0&&wy>=0){c.windowPosX=wx;c.windowPosY=wy;}}}c.logLevel=LOG_INFO;c.pauseOnFocusLost=kPauseOnFocusLost;c.vsync=false;
   if(s::local2_mode()){c.allowJoystickBackgroundEvents=true;   // 2.2 LOCALPLAY: both players' pads reach the game whichever window has focus (LOCAL 2 PLAYERS only)
 #if !defined(__ANDROID__)
    if(const char* w=std::getenv("SAGAS_WINDOW");w&&!std::strncmp(w,"split:",6)&&s::local2_player()){   // two-console session: window 1 left half, window 2 right half
@@ -2380,13 +2382,12 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   // (an old GL driver) decodes on the CPU, which gives the same frames.
   if(!(std::getenv("SAGAS_GPU_DECODE")&&std::getenv("SAGAS_GPU_DECODE")[0]=='0')&&!aurora::gfx::gpu_decode::prepare()){
    std::fprintf(stderr,"SAGAS GX: this GPU did not take the vertex decode shaders; decoding on the CPU\n");gc::gpu_decode_set_block(gc::kGpuDecodeBlockDevice,true);gpu_decode_unusable=true;}
-  hud.init_font();
 #if !EOP_NIMBUS_PROFILES
   // A standalone host owns the entire picture. Explicit performance.ini
   // settings still enable any of these diagnostics.
   hud.fps = hud.speed = hud.maximum = hud.load = false;
 #endif
-  hud.load_settings(user);hud.f3_settings=false;menu.init(output,graphics_backend_name(c.desiredBackend),&controls,&hud,&internal_scale);NIMBUS_PSP_TEXT_SETTINGS_READY NIMBUS_PS2_SETTINGS_READY if(msaa_migrated)menu.show_toast("Antialiasing updated to a supported setting");   /* 2.2 MENU: no graphics-backend toast: there is no backend choice (Vulkan only); backend_reset only cleans an old key */if(const char* mv=std::getenv("NIMBUS_MOVIES");mv&&*mv)movies.load_pack(mv);pthread_setname_np(pthread_self(),"sagas-gpu");nimbus_pin_thread_from_env("NIMBUS_PIN_GPU");
+  hud.load_settings(user);menu.init(output,graphics_backend_name(c.desiredBackend),&controls,&hud,&internal_scale);NIMBUS_PSP_TEXT_SETTINGS_READY NIMBUS_PS2_SETTINGS_READY if(msaa_migrated)menu.show_toast("Antialiasing updated to a supported setting");   /* 2.2 MENU: no graphics-backend toast: there is no backend choice (Vulkan only); backend_reset only cleans an old key */if(const char* mv=std::getenv("NIMBUS_MOVIES");mv&&*mv)movies.load_pack(mv);pthread_setname_np(pthread_self(),"sagas-gpu");nimbus_pin_thread_from_env("NIMBUS_PIN_GPU");
   {std::lock_guard lock(mutex);ready=true;}initialized.notify_one();
   init_input();apply_saved_input();
   // Internal resolution: the EFB renders at 640x480 times this factor; GX
@@ -2422,7 +2423,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
       if(touch.edit){touch.end_edit(false);touch.consume_action();update_pause();menu.show_toast("Touch layout cancelled");}
       else{if(!menu.open){menu.toggle();update_pause();}s::nui::M().want_leave=true;}}}
     if(menu.library_request){menu.library_request=false;if(!(menu.netplay.active()&&!s::local2_player())){if(touch.edit){touch.end_edit(false);touch.consume_action();}if(menu.open){menu.toggle();update_pause();}   // LIBRARY: the menu closes, the game pauses with its window
-     if(auto f=g_android_library.load(std::memory_order_acquire))f();std::fprintf(stderr,"SAGAS GX: to the Nimbus library; the game stays paused in the background\n");}}
+     if(auto f=g_android_library.load(std::memory_order_acquire))f();std::fprintf(stderr,"Eye of Providence: returning to the library with the game paused\n");}}
 #endif
     if(NpStats ns;np_stats.take(ns))menu.netplay.note(ns);   // 2.2 MENU: the session-end notice reads the latest state every poll, not only per drawn frame
     end_notice_watch();

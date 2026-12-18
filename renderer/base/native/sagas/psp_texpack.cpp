@@ -327,7 +327,7 @@ int psp_texpack_check_keys_version(const char* text, size_t n, int renderer_vers
   long v = 0; while (i < s.size() && s[i] >= '0' && s[i] <= '9' && v < 100000) v = v * 10 + (s[i++] - '0');
   if (i < s.size() && (s[i] == '.' || s[i] == '"' || s[i] == 'e')) { say("HD pack manifest keys_version is not an integer"); return 0; }
   if (v < renderer_version) { say("HD pack was made for an older key scheme: rebuild"); return 0; }
-  if (v > renderer_version) { say("HD pack needs a newer Nimbus"); return 0; }
+  if (v > renderer_version) { say("This HD pack requires a newer version of Eye of Providence."); return 0; }
   say("HD pack keys_version accepted"); return 1;
 }
 

@@ -9,8 +9,7 @@
 // Pass 2: DBZ-drawn controls (dragon-ball buttons, capsule pills, scouter
 // SELECT/stick gates), per-button pinch sizes, optional GBA analog stick
 // (drives the D-pad), sliding/recentring D-pad. No image assets.
-// (1) Use the translucent Nimbus mark for the menu button. Its pixels come from
-// touch_icon.inc, uploaded once by settings_menu.hpp like the menu art -> iconTex; at-rest strength = kIconLooks[iconLook], one parameter).
+// The touch menu uses the same eye as the performance overlay.
 // (2) A racing profile (kRaceProfile, input_map.hpp kGameRaceTouch; Ridge Racer 2): proportional steering by thumb displacement, GAS / BRAKE /
 // NITRO, VIEW, PAUSE, a small menu set; themed from the game's HUD and its card (kRaceTheme); placed from the display and the game picture's
 // shape around the game's HUD (kRaceHud); "player is driving" (renderer export nimbus_psp_graphics_race) switches race and menu controls.
@@ -19,6 +18,7 @@
 // code it ran before (gameLay == nullptr).
 #include <SDL3/SDL_events.h>
 #include <imgui.h>
+#include "providence_art.hpp"
 #include <array>
 #include <cmath>
 #include <algorithm>
@@ -119,7 +119,6 @@ struct AndroidTouch {
  struct IconLook{float floor,disc,rim;};
  static constexpr IconLook kIconLooks[3]={{0.f,0.f,0.f},{.82f,.28f,.22f},{.92f,.40f,.35f}};
  int iconLook=1;
- ImTextureID iconTex{};        // the menu button art (settings_menu.hpp uploads touch_icon.inc); none (tests): a plain ring with "N"
  static inline bool diffLegacyLook=false; // TEST ONLY (android_touch_diff_test): draw the 1.9-2.2 Dragon Ball face buttons, Capsule Corp pills, the dragon-ball D-pad centre and stick cap, so every other vertex can be compared with older headers
  static inline bool diffLegacyBall=false; // TEST ONLY (android_touch_diff_test): draw the 1.9 dragon ball so every other vertex can be compared with the pre-2.0 header
  int driving=-1;               // racing: 1 driving, 0 not (menus, countdown, pause, results), -1 unknown (no host race data): both sets shown
@@ -1050,14 +1049,13 @@ struct AndroidTouch {
     dl->AddCircle(p,r,IM_COL32(255,223,132,205),40,1.3f*u);
     dl->AddCircleFilled({p.x-r*.34f,p.y-r*.42f},r*.15f,IM_COL32(255,247,208,135),16);
     for(int k=0;k<4;k++)star(dl,{p.x+(k%2?1:-1)*r*.29f,p.y+(k/2?1:-1)*r*.29f},r*.20f);
-    }else{ // the Nimbus mark, translucent; at rest a faint dark disc + light rim (kIconLooks[iconLook]); pressed / menu open: 95 % + the orange ring
+    }else{ // The menu key keeps its configurable resting opacity and long press.
      const IconLook& lk=kIconLooks[std::clamp(iconLook,0,2)];
      if(!active){if(lk.disc>0.f){dl->AddCircleFilled(p,r,IM_COL32(8,10,28,int(255*lk.disc*.55f)),40);dl->AddCircleFilled(p,r*.94f,IM_COL32(8,10,28,int(255*lk.disc*.45f)),40);}
       if(lk.rim>0.f)dl->AddCircle(p,r,IM_COL32(235,240,255,int(255*lk.rim)),40,1.3f*u);}
      const float k=active?.95f:std::clamp(std::max(alpha,lk.floor),.30f,.95f);
-     if(iconTex)dl->AddImage(iconTex,{p.x-r,p.y-r},{p.x+r,p.y+r},{0,0},{1,1},IM_COL32(255,255,255,int(255*k)));
-     else{dl->AddCircle(p,r*.9f,IM_COL32(255,170,60,int(255*k)),40,2.f*u);const auto ex=ImGui::GetFont()->CalcTextSizeA(r,10000,0,"N");dl->AddText(ImGui::GetFont(),r,{p.x-ex.x*.5f,p.y-ex.y*.5f},IM_COL32(255,170,60,int(255*k)),"N");}
-     if(active)dl->AddCircle(p,r+3*u,IM_COL32(255,170,30,242),48,2.4f*u);
+     eop::art::seal(*dl,p,r*.94f,k);
+     if(active)dl->AddCircle(p,r+3*u,eop::art::mint,48,2.4f*u);
     }
     if(held&&!edit){ // long-press progress toward edit mode
      const float prog=heldBy?std::clamp(float((now()-heldBy->down)/.7),0.f,1.f):0;

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 The Nimbus Project.
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-// The in-game Nimbus menu (F1 / Escape, the controller's menu button, the Nimbus mark on touch): one menu for every game on Linux, Windows
-// and Android, in the launcher's look (nimbus_ui.hpp; the frame around the pages is nimbus_menu.hpp, included at the end of this file).
+// The Eye of Providence menu (F1 / Escape, the controller menu button, the eye on touch): one menu for every game on Linux, Windows
+// and Android, in the Eye of Providence style (providence_ui.hpp; the frame around the pages is providence_menu.hpp, included at the end of this file).
 // This struct is the MODEL: every stored key, its default and every side effect of a change live here, and each page_* function says what
 // the page holds for the running game. A row is shown only where its console (and, for a few rows, the game itself: input_map.hpp) reads
 // it. Hide controls that have no effect on the active platform or profile.
@@ -34,10 +34,9 @@
 #include "game_looks.hpp"   // LOOK (2.0): per-game look profiles
 #include "performance_hud.hpp"
 #include "decode_option_ui.hpp"   // DecodeUi: what the renderer measured for the vertex decoding row (GameCube)
-#include "nimbus_ui.hpp"          // the look: the launcher's palette, faces, rows, chips, focus ring, toast
+#include "providence_ui.hpp"          // shared controls and typography
 #include "netplay_ui.hpp"
 #include "local2.hpp"             // 2.2 MENU: fast-forward is off in a window of a two-console LOCAL 2 PLAYERS pair (ff_allowed)
-#include "retro_theme.hpp"        // the performance overlay palette and 7x12 face
 #include "psp_texpack_status.h"
 #include "psp_scale_menu.h"   // HD-LIVE-2: PSP pack status for the Textures page (header only; the snapshot is filled by psp_graphics.cpp)
 #include <aurora/compat/controller.h>
@@ -59,7 +58,6 @@
 #include <sstream>
 #include <vector>
 namespace nimbus::sagas {
-#include "touch_icon.inc"    // the Nimbus mark (assets/make_touch_icon.py): the touch menu button (Android, 2.0 TOUCH) and the menu's top bar (2.2, every platform)
 // Master volume 0..100 applied to every audio stream of the game; set by the Audio page.
 inline std::atomic<int> g_audio_volume{100};
 
@@ -87,7 +85,7 @@ struct BenchmarkRecorder {
  void mark(){if(active)marks.push_back({now(),"slowdown"});}
  std::string stop(const std::string& dir,const Settings& settings,const std::string& backend){
   if(!active)return {};active=false;std::filesystem::create_directories(dir);
-  char name[64];std::time_t t=std::time(nullptr);std::strftime(name,sizeof name,"Nimbus-Benchmark-%Y%m%d-%H%M%S.json",std::localtime(&t));
+  char name[64];std::time_t t=std::time(nullptr);std::strftime(name,sizeof name,"EoP-Benchmark-%Y%m%d-%H%M%S.json",std::localtime(&t));
   const std::string path=dir+"/"+name;std::ofstream o(path);
   // a load is -1 until its stage has reported (CPU headroom needs the host's first second);
   // average each load over the samples that have it, or the -1s pull the means down.
@@ -108,33 +106,7 @@ struct BenchmarkRecorder {
  }
 };
 
-// Performance overlay palette (the menu itself uses the launcher's colours, nimbus_ui.hpp). The defaults
-// (retro::Roles) are the 1.x launcher's navy, orange, cyan and gold; a game's one-file build can ship theme.ini (NIMBUS_THEME:
-// "role = #rrggbb" lines) to change any role. "art = file.png" is still read so an older theme.ini loads, but nothing draws it:
-// the menu shows Nimbus's mark (2.2).
-struct Palette : retro::Roles {
- std::string art;  // read and ignored (2.2: the menu has no picture of its own any more)
- void load(const char* path){
-  std::ifstream in(path);std::string line;const std::filesystem::path dir=std::filesystem::path(path).parent_path();
-  const std::pair<const char*,unsigned*> roles[]={{"bg",&bg},{"panel",&panel},{"popup",&popup},{"border",&border},{"text",&text},{"muted",&muted},
-   {"frame",&frame},{"hover",&hover},{"active",&active},{"button",&button},{"button_hover",&button_hover},{"accent",&accent},
-   {"accent_dark",&accent_dark},{"grab",&grab},{"scroll",&scroll},{"title",&title},{"error",&error}};
-  while(std::getline(in,line)){
-   if(line.empty()||line[0]=='#'||line[0]==';')continue;const auto eq=line.find('=');if(eq==std::string::npos)continue;
-   auto trim=[](std::string x){const auto a=x.find_first_not_of(" \t\r");if(a==std::string::npos)return std::string();return x.substr(a,x.find_last_not_of(" \t\r")-a+1);};
-   const std::string k=trim(line.substr(0,eq)),v=trim(line.substr(eq+1));
-   if(k=="art"){art=(dir/v).string();continue;}
-   if(v.size()==7&&v[0]=='#'){  // #rrggbb; a bad value is reported and ignored, never a throw out of the renderer's start-up
-    const bool hex=std::all_of(v.begin()+1,v.end(),[](unsigned char c){return std::isxdigit(c)!=0;});
-    if(!hex){std::fprintf(stderr,"[theme] %s: '%s' is not a #rrggbb colour, kept the default\n",k.c_str(),v.c_str());continue;}
-    for(const auto& [name,dst]:roles)if(k==name)*dst=unsigned(std::stoul(v.substr(1),nullptr,16));}
-  }
- }
-};
-inline Palette& palette(){static Palette p=[]{Palette q;if(const char* t=std::getenv("NIMBUS_THEME");t&&*t)q.load(t);
- return q;}();retro::roles_slot()=&p;return p;}
-
-struct SettingsMenu;void nimbus_menu_init(SettingsMenu&);void nimbus_menu_frame(SettingsMenu&,const HudMetrics&);   // nimbus_menu.hpp (included after this struct)
+struct SettingsMenu;void providence_menu_init(SettingsMenu&);void providence_menu_frame(SettingsMenu&,const HudMetrics&);   // providence_menu.hpp (included after this struct)
 struct SettingsMenu {
  const bool fixed_game_speed=[] {
   const char* value=std::getenv("NIMBUS_FIXED_GAME_SPEED");
@@ -143,7 +115,7 @@ struct SettingsMenu {
  // 2.2 MENU (network state transitions, the accepted plan): a session that was running ended for a reason the player did not choose: the reason stays on
  // screen until OK (end_ok); the render loop sets them (live_graphics.cpp end_notice_watch)
  bool end_on=false,end_ok=false,end_game_on=true;std::string end_title,end_reason;
- bool open=false,quit_request=false,library_request=false;/* library_request: 2.2 MENU (Android): LIBRARY in the menu or in the Back question */Settings settings;BenchmarkRecorder bench;ImTextureID touch_icon{};SagasControls* controls=nullptr;
+ bool open=false,quit_request=false,library_request=false;/* library_request: 2.2 MENU (Android): LIBRARY in the menu or in the Back question */Settings settings;BenchmarkRecorder bench;SagasControls* controls=nullptr;
  PerformanceHud* hud=nullptr;unsigned* internal_scale=nullptr;std::string output,backend;
 
  static bool env_pack_set(const char* k){const char* v=std::getenv(k);return v&&*v&&std::strcmp(v,"none")!=0;}
@@ -152,10 +124,7 @@ struct SettingsMenu {
   output=out;backend=api;controls=c;hud=h;internal_scale=scale;settings.load(settings_dir(output+"/user"));
   if(env_pack_linked()&&settings.get("texture_pack",1)==0&&settings.get("texture_pack_user_off",0)==0)settings.set("texture_pack",1);
   load_save_choice();
-  nimbus_menu_init(*this);   // the menu's text faces go into the atlas BEFORE the retro font builds it (adding a face later would discard the built atlas)
-  palette();if(ImFont* rf=retro::build_font(*ImGui::GetIO().Fonts))hud->font=rf;  // the 7x12 bitmap face (performance overlay and menu section heads)
-  if(!touch_icon)touch_icon=aurora_imgui_add_texture(kTouchIconW,kTouchIconH,kTouchIcon);   // the Nimbus mark: the touch menu button and the menu's top bar (once, at init)
-  nui::S().mark=touch_icon;
+  providence_menu_init(*this);
   controls->speed=fixed_game_speed?1.0:settings.get("speed",100)/100.0;apply_volume();
   // SAGAS_SPEED=<percent> (0 = unlimited): benchmark override for this run only, not saved.
   if(const char* e=std::getenv("SAGAS_SPEED");e&&!fixed_game_speed)controls->speed=std::max(0,std::atoi(e))/100.0;apply_textures();apply_aspect();apply_frame_rate();controls->cheats_enabled=settings.get("cheats_enabled",0);
@@ -168,8 +137,8 @@ struct SettingsMenu {
  void toggle(){open=!open;if(controls)controls->paused=open&&settings.get("pause_in_menu",1)&&!netplay.active();   // netplay: the menu never pauses (live_graphics update_pause)
   // Controller navigation only while the menu is up (the game owns the pad otherwise).
   toggle_nav(open);esc_close=false;}
- // Once a frame (live_graphics.cpp overlay): the toast, then the menu when it is open (nimbus_menu.hpp).
- void draw(const HudMetrics& m){nimbus_menu_frame(*this,m);}
+ // Once a frame (live_graphics.cpp overlay): the toast, then the menu when it is open (providence_menu.hpp).
+ void draw(const HudMetrics& m){providence_menu_frame(*this,m);}
  bool focus_menu=false,was_open=false,esc_close=false;   // was_open: the menu's state last frame; esc_close: Esc asked a list or the quit question to close (on_key)
  void set_scale(unsigned k){k=std::clamp(k,1u,6u);look=Look::Settings;apply_scale(k);settings.set("scale",int(k));apply_textures();}
  // The EFB is the console's 640 x 528 (Budokai renders its shadow maps below row 480), the VI shows 640 x 480 of it.
@@ -335,7 +304,7 @@ struct SettingsMenu {
   if((w>n)==auto_wide){auto_streak=0;return;}
   if(++auto_streak<3)return;
   auto_wide=!auto_wide;auto_streak=0;apply_aspect();if(look!=Look::Classic)show_toast(auto_wide?"Widescreen detected - showing 16:9":"Back to 4:3");}
- // Short message in the top centre (look swaps, binding results, the menu's own confirmations); drawn even with the menu closed (nimbus_menu_frame).
+ // Short message in the top centre (look swaps, binding results, the menu's own confirmations); drawn even with the menu closed (providence_menu_frame).
  std::string toast;std::chrono::steady_clock::time_point toast_until{};
  void show_toast(const std::string& t){toast=t;toast_until=std::chrono::steady_clock::now()+std::chrono::milliseconds(2500);std::fprintf(stderr,"[menu] %s\n",t.c_str());}
  // Upscaled texture pack: on/off ("texture_pack") and resolution tier ("texture_tier": 0 = follow the internal
@@ -392,11 +361,11 @@ struct SettingsMenu {
   const std::string l=state_status_line();if(l.empty()||l==state_status_before)return;state_wait_until={};
   std::istringstream in(l);std::string stamp,kind;in>>stamp>>kind;
   if(kind=="saved")show_toast("Save state saved");else if(kind=="loaded")show_toast("Save state loaded");
-  else if(kind=="refused")show_toast("This save state was made by another version of Nimbus: it cannot be loaded");
+  else if(kind=="refused")show_toast("This save state needs a different host version.");
   else if(kind=="damaged")show_toast("This save state could not be loaded");else if(kind=="none")show_toast("No save states yet");
   else if(kind=="off")show_toast("Save states are off while playing with others");else if(kind=="failed")show_toast("The save state could not be saved");}
  bool cheats_work()const{return sys()==input::System::GC;}   // cheats_enabled / cheats_gen: nimbushost-ee.c only
- // The pages of the menu by their numbers (nimbus_menu.hpp kPages): 2 Save states and 6 Cheats exist only where the console has them.
+ // The pages of the menu by their numbers (providence_menu.hpp kPages): 2 Save states and 6 Cheats exist only where the console has them.
  bool page_listed(int i)const{return i==2?(states_console()||!save_choice.file.empty()):i==6?cheats_work():true;}   // 2 SAVES: the single-player save (every game started by Nimbus) and the save states (every console)
  // ----: the single-player save. The start code (platform/linux|windows/bootstrap.cpp, Android android_main.cpp)
  // hands the game the file that holds the choice (NIMBUS_SAVE_CHOICE_FILE, in the game's own data folder, 5.1) and NIMBUS_SAVE_UNLOCKED=0 when
@@ -414,12 +383,12 @@ struct SettingsMenu {
  bool store_save_choice(int v){   // written whole through a temp file and a rename: a crash never leaves half a file
   if(save_choice.file.empty())return false;const auto path=utf8_path(save_choice.file);auto tmp=path;tmp+=".tmp";std::error_code ec;
   std::filesystem::create_directories(path.parent_path(),ec);
-  {std::ofstream o(tmp,std::ios::binary|std::ios::trunc);if(!o)return false;o<<"# Nimbus: the save a single-player start uses (own = your save, unlocked = the provided unlocked save); multiplayer always uses the unlocked save\n"
+  {std::ofstream o(tmp,std::ios::binary|std::ios::trunc);if(!o)return false;o<<"# The save a single-player start uses (own = your save, unlocked = the provided unlocked save); multiplayer always uses the unlocked save\n"
    <<"single_player_save="<<(v?"unlocked":"own")<<"\n";if(!o.good())return false;}
   std::filesystem::rename(tmp,path,ec);if(ec){std::filesystem::remove(path,ec);std::filesystem::rename(tmp,path,ec);}
   if(ec)return false;save_choice.value=v;return true;}
 
- // ---- the rows (nimbus_ui.hpp draws them; these keep the stored keys). A label may end in " (next launch)" (the NEXT LAUNCH chip) and may
+ // ---- the rows (providence_ui.hpp draws them; these keep the stored keys). A label may end in " (next launch)" (the NEXT LAUNCH chip) and may
  // carry its one-line description after " - ".
  struct RowLabel{std::string title,sub;nui::When when=nui::kNow;};
  static RowLabel parse_label(const char* label,const char* sub){
@@ -446,9 +415,8 @@ struct SettingsMenu {
  bool stepper(const char* label,const std::string& key,int lo,int hi,int def,const char* sub,nui::When when){
   int v=std::clamp(settings.get(key,def),lo,hi);if(nui::stepper_row(key.c_str(),nui::kIcCamera,label,sub,&v,lo,hi,when)){settings.set(key,v);return true;}return false;
  }
- // "Link it in Nimbus": the launcher's own words for a game's files (its game page, YOUR FILES; ui17_desktop.inc u17_slot_short)
  const char* pack_slot()const{return sys()==input::System::GBA?"HD asset pack":"HD textures";}
- std::string link_hint()const{return std::string("Link the game's ")+pack_slot()+" in Nimbus (the game's page, YOUR FILES), then start the game again.";}
+ std::string link_hint()const{return std::string("Set the game's ")+pack_slot()+" in the host and restart the game.";}
 
  // ---- VIDEO ---------------------------------------------------------------------------------------------------------------------
  DecodeUi decode_ui;  // vertex decoding (GameCube): what the renderer measured (live_graphics.cpp decode_status)
@@ -558,7 +526,7 @@ struct SettingsMenu {
   using namespace nui;namespace gx=aurora::gfx::gxcore;const auto s=sys();const bool classic=look==Look::Classic;
   head("TEXTURES");
   static const nui::Items kTier8{{0,"Auto - match the internal resolution"},{1,"1x"},{2,"2x"},{3,"3x"},{4,"4x"},{5,"5x"},{6,"6x"},{7,"7x"},{8,"8x"}};
-  const char* kTexSub="The game's own textures, or the HD pack linked in Nimbus";const char* kSizeSub="Which size of the pack's textures to use";
+  const char* kTexSub="Original textures or the HD pack supplied by the host";const char* kSizeSub="Which size of the pack's textures to use";
   if(s==input::System::PSP){
 #if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE
    const auto ps=nimbus::sagas::psp_texpack_status();const char* pe=std::getenv("NIMBUS_PSP_TEX_PACK");
@@ -625,12 +593,12 @@ struct SettingsMenu {
    slider_row("##speedlocked",kIcGauge,"Game speed",local2_player()||local2_shared()?"Locked at 100% in local 2 players":"Locked at 100% while playing online",&pct,0,400,"%d%%",5,kNow,true);
    note("Every game in a session runs at the same speed, so the game speed and fast-forward stay off until it ends.",kText3);}
   else if(speed_works()){int pct=int(std::lround(controls->speed*100));
-   if(slider_row("speed",kIcGauge,"Game speed","100% is normal speed; 0 runs as fast as it can",&pct,0,400,"%d%%",5)){controls->speed=pct/100.0;settings.set("speed",pct);}}
+   if(slider_row("speed",kIcGauge,"Game speed","100% is normal speed. Set 0 to run uncapped.",&pct,0,400,"%d%%",5)){controls->speed=pct/100.0;settings.set("speed",pct);}}
   check("Pause while this menu is open","pause_in_menu",1,"An online session never pauses",kIcPause);
   if(s==input::System::GBA)note("The game runs at its own 59.73 frames a second.");
   if(s==input::System::GC){   // frame_rate / cpu_clock: the GameCube host only (nimbushost-ee.c)
-   if(combo("Frame rate","frame_rate",{{0,"30 fps - the game's own"},{1,"60 fps - experimental"}},0,"Experimental: the game itself runs 60 times a second (about twice the CPU and GPU work)",kIcFilm))apply_frame_rate();
-   if(combo("CPU clock","cpu_clock",{{0,"Auto - stock at 30 fps, 500% at 60 fps"},{100,"100% - stock"},{200,"200%"},{300,"300%"},{500,"500%"}},0,"A faster clock keeps every frame on time; the game's own speed does not change",kIcChip))apply_frame_rate();}
+   if(combo("Frame rate","frame_rate",{{0,"30 fps - original"},{1,"60 fps - experimental"}},0,"60 fps is experimental and can double CPU and GPU work.",kIcFilm))apply_frame_rate();
+   if(combo("CPU clock","cpu_clock",{{0,"Auto - stock at 30 fps, 500% at 60 fps"},{100,"100% - stock"},{200,"200%"},{300,"300%"},{500,"500%"}},0,"Changes CPU timing while keeping the same game speed.",kIcChip))apply_frame_rate();}
   if(const unsigned av=ps2_perf_avail.load(std::memory_order_relaxed);s==input::System::PS2&&av){   // the performance options, default off = the exact picture
    head("FASTER PICTURE");
 #if defined(__ANDROID__)
@@ -643,7 +611,7 @@ struct SettingsMenu {
    if(av&8u)check("Fast cut-out edges","ps2_perf_fast_cutout",0,"Faster; the edges of hair and leaves can look a little harder",kIcDrop);
    note("All off is the exact picture.",kText3);}
   head("PERFORMANCE OVERLAY");
-  note(S().touch?std::string("It shows over the game while you play; switch every row off to hide it."):hotkey_name("hotkey:overlay","F3")+" shows or hides the overlay while you play.",kText3);
+  note(S().touch?std::string("It shows over the game while you play; switch every row off to hide it."):hotkey_name("hotkey:overlay","F3")+" shows or hides these rows. With none selected it shows FPS only.",kText3);
   {bool c=false;
    c|=toggle_row("##hfps",kIcGauge,"FPS","Pictures the game draws each second",&hud->fps);
    c|=toggle_row("##hspeed",kIcGauge,"Speed","How fast the game runs against its own clock",&hud->speed);
@@ -654,12 +622,12 @@ struct SettingsMenu {
    c|=toggle_row("##hres",kIcGrid,"Internal resolution","The size the game is drawn at (Res)",&hud->resolution);
    int sz=int(std::lround(hud->size*100));if(slider_row("##hsize",kIcWindow,"Overlay size","",&sz,50,300,"%d%%",10)){hud->size=float(sz)/100.f;c=true;}
    if(choice_row("##hcorner",kIcWindow,"Overlay corner","",{{0,"Top left"},{1,"Top right"},{2,"Bottom left"},{3,"Bottom right"}},&hud->corner))c=true;
-   if(c)hud->save();}
+   if(c){hud->quick_fps=false;hud->save();}}
   head("BENCHMARK");
   note(std::string("Start, play the part you want to measure")+(states_work()?" (or load a save state)":"")+", then Stop and save. Mark a slowdown when it happens. Time with this menu open is not counted.");
   if(!bench.active){if(action_row("##bstart",kIcPlay,"Start benchmark","Records speed and loads every second")){bench.begin();show_toast("Benchmark recording");}}
   else{char b[96];std::snprintf(b,sizeof b,"RECORDING %.0f S, %zu SAMPLES",bench.now(),bench.samples.size());
-   if(action_row("##bstop",kIcSave,"Stop and save","A report file next to the game",b,true,false,false,kKi2))show_toast("Saved "+bench.stop(output+"/benchmarks",settings,backend));
+   if(action_row("##bstop",kIcSave,"Stop and save","Writes a JSON report in the benchmarks folder",b,true,false,false,kGold))show_toast("Saved "+bench.stop(output+"/benchmarks",settings,backend));
    if(action_row("##bmark",kIcBolt,"Mark slowdown","A mark in the report at this moment")){bench.mark();show_toast("Slowdown marked");}}
   if(!bench.active&&!bench.last_saved.empty()){const Stat st[]={{"Last report",bench.last_saved}};stat_card(st,1);
    if(action_row("##bcopy",kIcCopy,"Copy the report's path",nullptr)){ImGui::SetClipboardText(bench.last_saved.c_str());show_toast("Copied");}}
@@ -682,8 +650,12 @@ struct SettingsMenu {
  bool show_licenses=false;std::string license_text;
  void load_versions(){
   auto env=[](const char* k,const char* d){const char* v=std::getenv(k);return std::string(v&&*v?v:d);};
-  ver_core=env("NIMBUS_CORE_VERSION","unknown");
-  ver_renderer=env("NIMBUS_RENDERER_VERSION","");if(ver_renderer.empty())ver_renderer="dev build (unstamped)";
+  ver_core=env("NIMBUS_CORE_VERSION","Not reported by host");
+#if defined(EOP_RENDERER_VERSION)
+  ver_renderer=env("NIMBUS_RENDERER_VERSION","Eye of Providence " EOP_RENDERER_VERSION);
+#else
+  ver_renderer=env("NIMBUS_RENDERER_VERSION","Eye of Providence");
+#endif
   ver_built=env("NIMBUS_BUILD_DATE","");
  }
  static std::string pack_name(std::string r){while(!r.empty()&&(r.back()=='/'||r.back()=='\\'))r.pop_back();const auto c=r.find_last_of("/\\");return c==std::string::npos?r:r.substr(c+1);}   // finals: the pack's folder name, not its path
@@ -699,10 +671,11 @@ struct SettingsMenu {
  void page_about(){
   using namespace nui;
   if(ver_core.empty())load_versions();
-  const std::string t=std::getenv("NIMBUS_GAME_TITLE")?std::getenv("NIMBUS_GAME_TITLE"):"Nimbus";   // 2.0: platform-agnostic fallback
-  head("THIS GAME");
+  const char* title=std::getenv("NIMBUS_GAME_TITLE");
+  const std::string t=title&&*title?title:"Eye of Providence";
+  head("SESSION");
   {State& st=S();ImGui::SetCursorPosX(st.colx);const ImVec2 p=ImGui::GetCursorScreenPos();text_fit(DL(),kBold,kTitle*1.3f,p.x+U(4),p.y+U(14),t.c_str(),st.colw,C(kText));ImGui::Dummy(ImVec2(st.colw,U(30)));}
-  note("Native game core with the shared Nimbus host and renderer.");   // Use console-independent terminology.
+  if(title&&*title)note("Rendered by Eye of Providence.");
   {std::vector<Stat> rows;
    // Final builds omit the renderer and core build identifiers
    // rows and name the texture pack by its folder name, not its path; test and dev builds keep everything
@@ -711,10 +684,10 @@ struct SettingsMenu {
    rows.push_back({"Graphics API",backend=="vulkan"?std::string("Vulkan"):backend});
    rows.push_back({"HD pack",pack_about()});
    stat_card(rows.data(),int(rows.size()));}
-  head("NIMBUS");
+  head("LICENSES AND DIAGNOSTICS");
   if(action_row("##lic",kIcList,"Third-party licenses","The licenses of the open-source parts of this build",nullptr,true))show_licenses=!show_licenses;
   if(show_licenses){
-   if(license_text.empty()){const char* path=std::getenv("NIMBUS_NOTICES_FILE");std::ifstream file(std::filesystem::u8path(path?path:"THIRD_PARTY_NOTICES.txt"),std::ios::binary);if(file){std::string chunk(4096,'\0');while(file&&license_text.size()<(2u<<20)){file.read(chunk.data(),chunk.size());license_text.append(chunk.data(),size_t(file.gcount()));}}else license_text="License information is included with the download.";}
+   if(license_text.empty()){const char* path=std::getenv("NIMBUS_NOTICES_FILE");std::ifstream file(utf8_path(path?path:"THIRD_PARTY_NOTICES.txt"),std::ios::binary);if(file){std::string chunk(4096,'\0');while(file&&license_text.size()<(2u<<20)){file.read(chunk.data(),chunk.size());license_text.append(chunk.data(),size_t(file.gcount()));}}else license_text="License information is included with the download.";}
    State& st=S();ImGui::SetCursorPosX(st.colx);
    ImGui::PushStyleColor(ImGuiCol_ChildBg,V(kSurf,0.8f));ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,U(12));ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(U(12),U(10)));
    ImGui::BeginChild("##licenses",ImVec2(st.colw,U(220)),ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -726,7 +699,7 @@ struct SettingsMenu {
   if(action_row("##ver",kIcCopy,"Copy version info","For a report: the game, the build and the graphics API",nullptr,false)){std::string v=kHudBuildIdentity?"core "+ver_core+" | renderer "+ver_renderer+(ver_built.empty()?"":" | built "+ver_built)+" | "+backend:t+" | "+backend;ImGui::SetClipboardText(v.c_str());show_toast("Version info copied");}   // finals: only what the page shows
   if(!diag_path.empty()){head("SESSION DIAGNOSTICS");note("This dev build records how the game runs while you play (speed, frame times, thread loads, hitches, scenes) to a report next to the game. Upload the folder for tuning.");
    const Stat st[]={{"Report",diag_path}};stat_card(st,1);if(action_row("##diag",kIcCopy,"Copy the report's path",nullptr)){ImGui::SetClipboardText(diag_path.c_str());show_toast("Copied");}}
-  note("Interface type: Lato by Lukasz Dziedzic, SIL Open Font License 1.1. Pixel type: DejaVu Sans Mono (Bitstream Vera licence).",kText3);   // as the launcher's About (ui17_desktop.inc)
+  note("Interface type from Lato by Lukasz Dziedzic, SIL Open Font License 1.1.",kText3);
  }
 
  // ---- CHEATS (GameCube: Action Replay). The menu owns user/cheats/<GAMEID>.ini (INI sections); the host reloads it when cheats_gen changes
@@ -755,7 +728,7 @@ struct SettingsMenu {
  }
  void cheats_save_file(){
   std::filesystem::create_directories("user/cheats");std::ofstream o(cheat_path(".ini"));
-  o<<"# Nimbus cheats for "<<cheat_id<<" (Action Replay). Edited from the game menu; INI sections.\n[ActionReplay]\n";
+  o<<"# Cheats for "<<cheat_id<<" (Action Replay). Edited from the game menu; INI sections.\n[ActionReplay]\n";
   for(auto& c:cheat_list){o<<'$'<<c.name<<'\n';for(auto& l:c.lines)o<<l<<'\n';}
   o<<"[ActionReplay_Enabled]\n";for(auto& c:cheat_list)if(c.on)o<<'$'<<c.name<<'\n';
   o.close();controls->cheats_gen=controls->cheats_gen+1;
@@ -827,7 +800,7 @@ struct SettingsMenu {
                  {{0,"My save"},{1,"Everything unlocked"}},&v,kNextLaunch,!save_choice.unlocked_available)&&v!=save_choice.value){
     if(store_save_choice(v))show_toast(v?"Next single-player start: everything unlocked":"Next single-player start: your save");else show_toast("Could not store the choice");}
    if(save_choice.unlocked_available)   // (a game without a provided save: the row's own line says it all)
-    note(std::string("My save: the game starts on the save Nimbus keeps for you and writes back to it. Everything unlocked: a separate copy of the provided save; yours is kept as it is and is there again when you switch back.")+
+    note(std::string("My save: the game starts on your own save and writes back to it. Everything unlocked: a separate copy of the provided save; yours is kept as it is and is there again when you switch back.")+
          (states_console()?" Save states stay with the save they were made on.":""));}
   if(!states_console())return;
   head("SAVE STATES");
@@ -906,7 +879,7 @@ struct SettingsMenu {
     else{const char* n=PADGetNameForControllerIndex(u32(cur));PADSetPortForIndex(u32(cur),u32(ctl_port));if(ctl_port==0)PADSetKeyboardActive(0,false);settings.set("pad"+std::to_string(ctl_port+1)+":device",n?n:"controller");}}}
   if(PADCount()==0)note("No controller is connected. Plug one in (Xbox, PlayStation, Switch and most others work); it appears here.");
   if(index<0&&!keyboard){note("This port has no controller.");return;}
-  if(!binding.empty())note((keyboard?"Press a key for ":"Press a button or move a stick for ")+(binding_label.empty()?binding:binding_label)+cancel_hint(),kKi2);
+  if(!binding.empty())note((keyboard?"Press a key for ":"Press a button or move a stick for ")+(binding_label.empty()?binding:binding_label)+cancel_hint(),kGold);
   head("BUTTONS");
   u32 nb=0,na=0,kb=0,ka=0;PADButtonMapping* bm=keyboard?nullptr:PADGetButtonMappings(ctl_port,&nb);PADAxisMapping* am=keyboard?nullptr:PADGetAxisMappings(ctl_port,&na);
   PADKeyButtonBinding* kbm=keyboard?PADGetKeyButtonBindings(0,&kb):nullptr;PADKeyAxisBinding* kam=keyboard?PADGetKeyAxisBindings(0,&ka):nullptr;
@@ -1003,7 +976,7 @@ struct SettingsMenu {
   int src=-1;if(lt>16000)src=input::kPadLT;else if(rt>16000)src=input::kPadRT;else if(rx<-24000)src=input::kPadRSLeft;else if(rx>24000)src=input::kPadRSRight;else if(ry>24000)src=input::kPadRSDown;else if(ry<-24000)src=input::kPadRSUp;
   if(src>=0){settings.set(binding,src);input_rev++;show_toast(std::string("Bound to ")+pad_source_name(src));binding.clear();}}
  void erase_input_keys(const char* prefix){const std::string pre(prefix);for(auto it=settings.values.begin();it!=settings.values.end();)if(it->first.rfind(pre,0)==0)it=settings.values.erase(it);else ++it;settings.save();input_rev++;}
- void binding_hint(){if(input_key_binding())nui::note(std::string("Press a key")+cancel_hint(),nui::kKi2);else if(input_pad_binding())nui::note(std::string("Press a controller button, trigger or right-stick direction")+cancel_hint(),nui::kKi2);}
+ void binding_hint(){if(input_key_binding())nui::note(std::string("Press a key")+cancel_hint(),nui::kGold);else if(input_pad_binding())nui::note(std::string("Press a controller button, trigger or right-stick direction")+cancel_hint(),nui::kGold);}
  // The PSP rebinding table: every game button and macro, keyboard and controller. Defaults = the documented CONTROLS.md layout.
  psp::Bindings psp_b;int psp_rev=-1;
  const psp::Bindings& psp_bindings(){if(psp_rev==input_rev)return psp_b;psp_rev=input_rev;psp_b=psp::Bindings{};
@@ -1095,7 +1068,7 @@ struct SettingsMenu {
    {int value=touch_face_spacing;if(slider_row("##facesp",kIcGrid,"Face button spacing","Times the button size",&value,80,160,"%d%%",5))settings.set("android_touch_face_spacing",value);}}
   if(action_row("##tedit",kIcPen,"Edit the touch layout","Drag to move, pinch one button to resize it, tap to show or hide; DONE saves")){edit_touch_request=true;toggle();}
   if(action_row("##treset",kIcRestore,"Reset the touch layout",nullptr,nullptr,false))reset_touch_request=true;
-  note(std::string("Tap the Nimbus button for this menu; hold it to edit the layout. ")+
+  note(std::string("Tap the eye to open the menu. Hold it to edit the layout. ")+
    (s==input::System::GBA?"GFX steps through Classic graphics and three cel shading levels; SELECT is the game's Select button.":
     s==input::System::GC?"GFX steps through Classic, Remastered and Enhanced graphics. SELECT starts hidden (this console has no Select button); shown in the editor it also switches graphics.":
     "GFX switches Classic and Remastered graphics (and the Enhanced look where the game has one); SELECT is the game's Select button."));
@@ -1118,13 +1091,13 @@ struct SettingsMenu {
  void page_shortcuts(){
   using namespace nui;const auto s=sys();
   head("KEYBOARD");
-  if(!binding.empty()&&binding.rfind("hotkey:",0)==0)note(std::string("Press a key")+cancel_hint(),kKi2);
+  if(!binding.empty()&&binding.rfind("hotkey:",0)==0)note(std::string("Press a key")+cancel_hint(),kGold);
   for(const auto& h:kHotkeys){if(!hotkey_shown(h.key))continue;
    const bool w=binding==h.key;const std::string v=hotkey_name(h.key,h.def);const Pill p{w?"PRESS A KEY":v.c_str(),w};
    const char* sub=!std::strcmp(h.key,"hotkey:menu")?"Escape also opens and closes it":!std::strcmp(h.key,"hotkey:fast_forward")?(settings.get("fast_forward_toggle",0)?"Press to switch it on or off":"Runs fast while held"):nullptr;
    if(pill_row(h.key,kIcKeys,h.label,sub,&p,1)==0){if(w&&clicked())binding.clear();else{binding=h.key;bind_start=std::chrono::steady_clock::now();}}}
   head("CONTROLLER");
-  if(!binding.empty()&&binding.rfind("padkey:",0)==0)note(std::string("Press a controller button")+cancel_hint(),kKi2);
+  if(!binding.empty()&&binding.rfind("padkey:",0)==0)note(std::string("Press a controller button")+cancel_hint(),kGold);
   for(const auto& h:kPadHotkeys){const bool ff=!std::strcmp(h.key,"padkey:fast_forward");if(ff&&!speed_works())continue;   // 2.2 MENU: the fast-forward row where the speed can change
    const bool w=binding==h.key;const std::string v=pad_key_name(h.key);const bool chord=ff&&ff_pad_mode()!=1;const Pill pills[]={{w?"PRESS A BUTTON":v.c_str(),w},{"",false,true},{"Back + RB",false}};
    const char* sub=!std::strcmp(h.key,"padkey:menu")?"Hold it half a second to switch Classic / Remastered":!ff?nullptr:ff_pad_mode()==0?"Off (the key and the touch button still work)":
@@ -1140,4 +1113,4 @@ struct SettingsMenu {
  }
 };
 }
-#include "nimbus_menu.hpp"   // the frame of the menu: top bar, rail, page column, hint bar, quit question, toast
+#include "providence_menu.hpp"   // the frame of the menu: top bar, rail, page column, hint bar, quit question, toast

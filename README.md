@@ -8,6 +8,10 @@ Eye of Providence turns console graphics commands and video memory into pictures
 
 [Connect a host](HOSTS.md) · [Build the library](BUILD.md) · [Packet formats](docs/packets.md) · [Shader cache](docs/cache.md)
 
+**[Linux x86-64 downloads](https://github.com/thebabyhippo303/eye-of-providence/releases)** · [Window controls and performance overlay](docs/gx-session.md#in-session-controls)
+
+![Eye of Providence showing the Performance page in a GameCube window](docs/gx-menu.png)
+
 | Starting input | What the SDK does | Example |
 | --- | --- | --- |
 | GameCube GX FIFO and RAM | Decode the command stream, draw offscreen and optionally return texture tiles or display rows | [FIFO window](examples/gx_fifo_host.c) and [typed window](examples/gx_session_host.c) |

@@ -18,7 +18,7 @@
 #include <vector>
 #include <chrono>
 #include "live_io.h"
-#include "nimbus_ui.hpp"
+#include "providence_ui.hpp"
 #include "local2.hpp"   // 2.2 MENU: a window of a two-console LOCAL 2 PLAYERS session is not online (this page and the top chip say so)
 namespace nimbus::sagas {
 struct NetplayView {
@@ -53,7 +53,7 @@ struct NetplayView {
  bool active()const{return have&&last.active;}
  double age_s()const{return have?std::chrono::duration<double>(std::chrono::steady_clock::now()-at).count():1e9;}
  static bool bad_state(const char* st){return !std::strncmp(st,"DESYNC",6)||!std::strcmp(st,"ended")||!std::strcmp(st,"refused")||std::strstr(st,"lost")!=nullptr;}
- static unsigned ping_rgb(double ms){return ms<0?nui::kText3:ms<60?nui::kGreen:ms<120?nui::kKi2:nui::kDangerText;}
+ static unsigned ping_rgb(double ms){return ms<0?nui::kText3:ms<60?nui::kGreen:ms<120?nui::kGold:nui::kDangerText;}
  // The game menu's Online page. psp: the PSP games relay the game's own network traffic (no input delay of Nimbus's to show).
  void page(bool psp,bool private_rooms=false){
   using namespace nui;
@@ -61,10 +61,10 @@ struct NetplayView {
   const bool l2=local2_player()!=0;   // 2.2 MENU (LOCALPLAY item 2): the PSP two-window LOCAL 2 PLAYERS link uses this session, but it is not online
   head(l2?"LOCAL 2 PLAYERS":"ONLINE");
   if(!session){
-   info_row("##np_none",kIcOnline,"Not in an online session","Online play starts in Nimbus, not in this menu");
-   nui::note(private_rooms?"In Nimbus: Create a room or Join a room with a room code. This menu never pauses an online session.":"In Nimbus: Quick Match, Find Matches, Host Online, a join code or Host LAN. This menu never pauses an online session.");
+   info_row("##np_none",kIcOnline,"Not in an online session","Start a session from the game host.");
+   nui::note(private_rooms?"Use a room code to join a private session in your host. The menu keeps online play running.":"The host manages matchmaking and invites. The menu keeps online play running.");
    return;}
-  const char* st=last.state;const unsigned sc=!std::strcmp(st,"running")?kGreen:bad_state(st)?kDangerText:kKi2;
+  const char* st=last.state;const unsigned sc=!std::strcmp(st,"running")?kGreen:bad_state(st)?kDangerText:kGold;
   std::vector<Stat> rows;char b[160];
   auto cap=[](std::string t){if(!t.empty()&&std::islower((unsigned char)t[0]))t[0]=char(std::toupper((unsigned char)t[0]));return t;};
   rows.push_back({"Session",cap(st)+(last.active?"":" (over)"),sc});
@@ -77,7 +77,7 @@ struct NetplayView {
    if(!via.empty())rows.push_back({"Connection",via});}
   if(last.ping_ms>=0){std::snprintf(b,sizeof b,"%.0f ms   (95%% of the time under %.0f ms)",last.ping_ms,last.ping_p95_ms);rows.push_back({"Ping",b,ping_rgb(last.ping_p95_ms)});}else rows.push_back({"Ping","-",kText3});
   if(!psp){std::snprintf(b,sizeof b,"%d",last.delay_fields);rows.push_back({"Input delay",b});}
-  if(last.stalls){std::snprintf(b,sizeof b,"%llu times, %.1f s in all",last.stalls,double(last.stall_ms)/1000.0);rows.push_back({"Waited for the others",b,last.stall_ms>1000?kKi2:kText});}
+  if(last.stalls){std::snprintf(b,sizeof b,"%llu times, %.1f s in all",last.stalls,double(last.stall_ms)/1000.0);rows.push_back({"Waited for the others",b,last.stall_ms>1000?kGold:kText});}
   stat_card(rows.data(),int(rows.size()));
   if(last.message[0])nui::note(mask_addresses(last.message),sc);   // 2.0 privacy: e.g. the joiner's "No answer from <address>"
   if(last.slot_count>2){   // N-peer sessions (Tag Team up to 4): every seat NpStats carries
