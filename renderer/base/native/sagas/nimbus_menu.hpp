@@ -54,6 +54,9 @@ inline void nimbus_menu_init(SettingsMenu& m) {
   if (d0.x < 64 || d0.y < 64) d0 = ImVec2(1280, 720);
   const int ms = m.settings.get("menu_scale", 100);
   build_fonts(atlas, pick_scale(d0, ms));
+  // The EOP wordmark needs a full alphabet. The menu display face has only six glyphs.
+  bake(atlas, kBold, 48.f);
+  bake(atlas, kReg, 24.f);
   if (did) if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(did); dm && dm->w > 64 && dm->h > 64 && (std::abs(dm->w - int(d0.x)) > 32 || std::abs(dm->h - int(d0.y)) > 32)) build_fonts(atlas, pick_scale(ImVec2(float(dm->w), float(dm->h)), ms));
   if (atlas.TexDesiredWidth < 2048 && pick_scale(d0, ms) > 2.6f) atlas.TexDesiredWidth = 2048;   // a 4K screen: a wider atlas instead of a very tall one
   st.ready = true;

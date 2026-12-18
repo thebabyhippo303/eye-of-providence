@@ -99,6 +99,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_features(eop_startup_test PRIVATE cxx_std_20)
   target_compile_definitions(eop_startup_test PRIVATE EOP_NIMBUS_PROFILES=$<BOOL:${EOP_NIMBUS_PROFILES}>)
   add_test(NAME standalone_startup COMMAND eop_startup_test)
+
+  add_executable(eop_loading_screen_test tests/loading_screen.cpp)
+  target_compile_features(eop_loading_screen_test PRIVATE cxx_std_20)
+  target_link_libraries(eop_loading_screen_test PRIVATE imgui)
+  add_test(NAME loading_screen COMMAND eop_loading_screen_test)
 endif()
 
 target_include_directories(sagas_live_graphics PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")

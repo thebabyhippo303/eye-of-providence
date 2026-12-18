@@ -22,7 +22,7 @@ Third-party authors retain their copyrights and licenses. The [notices](THIRD_PA
 | `retro_font.inc` | DejaVu Sans Mono Bold glyphs, covered by the DejaVu and Bitstream Vera notices. |
 | Downloaded dependencies | The [dependency guide](DEPENDENCIES.md) and the license files in each upstream source tree identify the applicable terms. |
 
-The font and artwork includes are under [native/sagas](renderer/base/native/sagas). Nimbus artwork includes the loading logo, menu icon and UI palette. The copyright license conveys no separate right to use a trademark to imply endorsement. Product names identify supported interfaces and optional tuning profiles.
+The font and artwork includes are under [native/sagas](renderer/base/native/sagas). The [Eye of Providence startup scene](renderer/base/native/sagas/providence_loading.hpp) is drawn procedurally. Nimbus artwork includes the menu icon and UI palette. The copyright license conveys no separate right to use a trademark to imply endorsement. Product names identify supported interfaces and optional tuning profiles.
 
 ## Source history
 

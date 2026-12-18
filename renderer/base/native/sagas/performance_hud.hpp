@@ -25,10 +25,10 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
-#include "retro_theme.hpp"   // hud.font: the 7x12 face the loading screen draws with (live_graphics.cpp draw_loading); set by the menu's init
+#include "retro_theme.hpp"   // the HUD bitmap face is set by the menu at startup
 #include "nimbus_ui.hpp"     // the look: the launcher's palette, faces and shapes
 namespace nimbus::sagas {
-#include "hud_font.inc"      // Roboto Medium: init_font()'s face, the loading screen's fallback when the 7x12 face cannot be built
+#include "hud_font.inc"      // Roboto Medium, the HUD fallback if the 7x12 face cannot be built
 
 // the folder of the game menu's settings.ini and of performance.ini. NIMBUS_SETTINGS_DIR is set only by the start code of a GBA
 // game on the unlocked single-player save (that session has an output folder of its own, because the pinned GBA host keeps its working save at
@@ -65,7 +65,7 @@ struct PerformanceHud {
  float game_aspect=0.f;std::string game_id;   // per-game corner keep-out (map / radar / timer)
  float size=1.f;int corner=1;std::string path;ImFont* font=nullptr;
  std::string res_text;    // the internal resolution now ("1920x1344"), written by the menu every frame while the Res row is on
- static constexpr float kFontPx=32.f;   // the size init_font() bakes Roboto at (live_graphics.cpp's loading screen scales from it)
+ static constexpr float kFontPx=32.f;   // the size init_font() bakes Roboto at
 
  // Call once the ImGui context exists, before the first frame builds the atlas.
  void init_font(){

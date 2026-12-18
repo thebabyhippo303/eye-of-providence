@@ -16,6 +16,14 @@ The [typed client](../examples/gx_session_host.c) draws a gold square moving abo
 
 The [FIFO client](../examples/gx_fifo_host.c) first validates and renders the NGXF packet offscreen. It queries the display copy to learn its physical XFB address, loads the packet's guest memory into a 24 MiB RAM buffer and submits the FIFO to a window. Only the FIFO bytes go into the stream. The optional last argument specifies the frame count.
 
+## Window startup
+
+![The Eye of Providence loading screen in the typed GX example](gx-startup.png)
+
+Both window clients show the [animated eye over the lake](../renderer/base/native/sagas/providence_loading.hpp) while the renderer starts. The artwork uses the existing UI draw list. It needs no external image files or scene packets. The first launch may also measure vertex decoding. The renderer adds no fixed splash delay.
+
+If your host prepares memory after opening the window, open with `NULL, 0` and call `sagas_gx_loading_progress(window, "Loading geometry", 0.37)` as work advances. A negative fraction displays a moving indicator until you know the total. Attach RAM with `sagas_gx_graphics_attach_ram` and call `sagas_gx_loading_wait` when the host is ready. Shader and HD texture work have separate counters when those jobs are present. Offscreen replay never draws this screen.
+
 ## Typed command flow
 
 1. Include `providence/gx_session.h` and `providence/gx_api.h`. Request the function table with `nimbus_gx_api(NIMBUS_GX_API_VERSION)`. Check the result, version and size before dereferencing it.

@@ -37,7 +37,7 @@
 #include "nimbus_ui.hpp"          // the look: the launcher's palette, faces, rows, chips, focus ring, toast
 #include "netplay_ui.hpp"
 #include "local2.hpp"             // 2.2 MENU: fast-forward is off in a window of a two-console LOCAL 2 PLAYERS pair (ff_allowed)
-#include "retro_theme.hpp"        // the palette roles and the 7x12 face of the loading screen and the performance overlay
+#include "retro_theme.hpp"        // the performance overlay palette and 7x12 face
 #include "psp_texpack_status.h"
 #include "psp_scale_menu.h"   // HD-LIVE-2: PSP pack status for the Textures page (header only; the snapshot is filled by psp_graphics.cpp)
 #include <aurora/compat/controller.h>
@@ -59,7 +59,6 @@
 #include <sstream>
 #include <vector>
 namespace nimbus::sagas {
-#include "loading_art.inc"   // the Nimbus logo on the loading screen
 #include "touch_icon.inc"    // the Nimbus mark (assets/make_touch_icon.py): the touch menu button (Android, 2.0 TOUCH) and the menu's top bar (2.2, every platform)
 // Master volume 0..100 applied to every audio stream of the game; set by the Audio page.
 inline std::atomic<int> g_audio_volume{100};
@@ -109,7 +108,7 @@ struct BenchmarkRecorder {
  }
 };
 
-// Loading-screen and performance-overlay palette (the menu itself uses the launcher's colours, nimbus_ui.hpp). The defaults
+// Performance overlay palette (the menu itself uses the launcher's colours, nimbus_ui.hpp). The defaults
 // (retro::Roles) are the 1.x launcher's navy, orange, cyan and gold; a game's one-file build can ship theme.ini (NIMBUS_THEME:
 // "role = #rrggbb" lines) to change any role. "art = file.png" is still read so an older theme.ini loads, but nothing draws it:
 // the menu shows Nimbus's mark (2.2).
@@ -144,7 +143,7 @@ struct SettingsMenu {
  // 2.2 MENU (network state transitions, the accepted plan): a session that was running ended for a reason the player did not choose: the reason stays on
  // screen until OK (end_ok); the render loop sets them (live_graphics.cpp end_notice_watch)
  bool end_on=false,end_ok=false,end_game_on=true;std::string end_title,end_reason;
- bool open=false,quit_request=false,library_request=false;/* library_request: 2.2 MENU (Android): LIBRARY in the menu or in the Back question */Settings settings;BenchmarkRecorder bench;ImTextureID loading_art{};ImTextureID touch_icon{};SagasControls* controls=nullptr;
+ bool open=false,quit_request=false,library_request=false;/* library_request: 2.2 MENU (Android): LIBRARY in the menu or in the Back question */Settings settings;BenchmarkRecorder bench;ImTextureID touch_icon{};SagasControls* controls=nullptr;
  PerformanceHud* hud=nullptr;unsigned* internal_scale=nullptr;std::string output,backend;
 
  static bool env_pack_set(const char* k){const char* v=std::getenv(k);return v&&*v&&std::strcmp(v,"none")!=0;}
@@ -154,8 +153,7 @@ struct SettingsMenu {
   if(env_pack_linked()&&settings.get("texture_pack",1)==0&&settings.get("texture_pack_user_off",0)==0)settings.set("texture_pack",1);
   load_save_choice();
   nimbus_menu_init(*this);   // the menu's text faces go into the atlas BEFORE the retro font builds it (adding a face later would discard the built atlas)
-  palette();if(ImFont* rf=retro::build_font(*ImGui::GetIO().Fonts))hud->font=rf;  // the 7x12 bitmap face (performance overlay, loading screen, the menu's section heads)
-  if(!loading_art)loading_art=aurora_imgui_add_texture(kLoadingArtW,kLoadingArtH,kLoadingArt);   // the loading screen's logo (uploaded once, at init)
+  palette();if(ImFont* rf=retro::build_font(*ImGui::GetIO().Fonts))hud->font=rf;  // the 7x12 bitmap face (performance overlay and menu section heads)
   if(!touch_icon)touch_icon=aurora_imgui_add_texture(kTouchIconW,kTouchIconH,kTouchIcon);   // the Nimbus mark: the touch menu button and the menu's top bar (once, at init)
   nui::S().mark=touch_icon;
   controls->speed=fixed_game_speed?1.0:settings.get("speed",100)/100.0;apply_volume();
@@ -448,9 +446,6 @@ struct SettingsMenu {
  bool stepper(const char* label,const std::string& key,int lo,int hi,int def,const char* sub,nui::When when){
   int v=std::clamp(settings.get(key,def),lo,hi);if(nui::stepper_row(key.c_str(),nui::kIcCamera,label,sub,&v,lo,hi,when)){settings.set(key,v);return true;}return false;
  }
- static ImVec4 rgb(unsigned v,float a=1){return ImVec4(((v>>16)&255)/255.f,((v>>8)&255)/255.f,(v&255)/255.f,a);}   // the loading screen's colours (live_graphics.cpp draw_loading)
- void theme_push(){retro::push_style();}   // the loading screen's ImGui style
- void theme_pop(){retro::pop_style();}
  // "Link it in Nimbus": the launcher's own words for a game's files (its game page, YOUR FILES; ui17_desktop.inc u17_slot_short)
  const char* pack_slot()const{return sys()==input::System::GBA?"HD asset pack":"HD textures";}
  std::string link_hint()const{return std::string("Link the game's ")+pack_slot()+" in Nimbus (the game's page, YOUR FILES), then start the game again.";}

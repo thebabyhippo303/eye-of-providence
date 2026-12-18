@@ -121,6 +121,7 @@ static void nimbus_pin_thread_from_env(const char* var) {
 #include <sys/utsname.h>
 #endif
 #include "settings_menu.hpp"
+#include "providence_loading.hpp"
 #include "decode_select.hpp"
 #include <aurora/compat/controller.h>
 #include <SDL3/SDL_keyboard.h>
@@ -1417,7 +1418,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   decode_resolve("measured");decode_status();
  }
  // Start-up: on the loading screen, before the host is released (the game has drawn nothing yet).
- void decode_startup(const std::function<void()>& ui){if(decode_startup_test&&decode_measure_wanted){loading_note="Measuring vertex decoding (first start only, about a second)...";decode_measure([&]{ui();});}}
+ void decode_startup(const std::function<void()>& ui){if(decode_startup_test&&decode_measure_wanted){loading_note="Measuring vertex decoding on first launch";decode_measure([&]{ui();});}}
  // Every presented picture (GPU thread, overlay): the F1 setting, the resolution, the Measure again button, the test hook.
  void decode_auto_step(){
   if(!dsel_ready||decode_measuring)return;
@@ -1573,7 +1574,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
  // RAM; attach_ram later) reports its steps (sagas_gx_loading_progress) and then waits (sagas_gx_loading_wait)
  // until every pipeline from the player's cache and the bundled seed is compiled, so none compiles in the middle of
  // the game (each compile holds Dawn's device lock and stalls the frame). SAGAS_LOADING=0 skips the wait.
- bool loading_enabled=false;std::atomic<bool> host_waiting{false},loading_done{false},loading_cancel{false};
+ bool loading_enabled=false,loading_hidden=false;std::atomic<bool> host_waiting{false},loading_done{false},loading_cancel{false};
  std::mutex loading_mutex;std::condition_variable loading_cv;std::string load_label;double load_fraction=-1;
  void set_loading(const char* label,double fraction){std::lock_guard lock(loading_mutex);load_label=label?label:"";load_fraction=fraction;}
  bool wait_loading(){host_waiting=true;std::unique_lock lock(loading_mutex);loading_cv.wait(lock,[&]{return loading_done.load()||failed.load()||loading_cancel.load();});return !failed.load()&&!loading_cancel.load();}
@@ -1590,7 +1591,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   while(!built.load(std::memory_order_acquire)){
    for(const auto* event=aurora_update();event&&event->type!=AURORA_NONE;event++){}
    const std::uint64_t total=nimbus::pipes::expected_total()-exp0,done=std::min<std::uint64_t>(nimbus::pipes::before_total()-base,total);
-   if(aurora_begin_frame()){draw_loading(label,1.0,std::size_t(done),std::size_t(total),0,0);aurora_end_frame();}
+   if(aurora_begin_frame()){draw_loading(label,-1.0,std::size_t(done),std::size_t(total),0,0);aurora_end_frame();}
    std::this_thread::sleep_for(std::chrono::milliseconds(33));}
   worker.join();}
  // ---- AOT first launch: the app's FIRST-OPEN INITIALISATION ----------------------------------------------------
@@ -1645,8 +1646,8 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   const bool own_bleach=marker_field(old_marker,"NPHG00087")!=NIMBUS_BLEACH_BOOT_FINGERPRINT, own_yyh=marker_field(old_marker,"SLPS25499")!=NIMBUS_YYH_BOOT_FINGERPRINT;
   // shared pipelines of every game: renderer start-up made its own (captured since the cache opened); now, in the order a game start
   // makes them: the vertex decode test on the loading screen (its synthetic frame creates one pipeline), the movie pass, the UI's
-  decode_startup([&]{draw_loading("Preparing shaders (first start)",0,0,0,0,0);});
-  movie_prepare();if(aurora_begin_frame()){draw_loading("Preparing shaders (first start)",0,0,0,0,0);aurora_end_frame();}
+  decode_startup([&]{draw_loading("Preparing shaders (first start)",-1,0,0,0,0);});
+  movie_prepare();if(aurora_begin_frame()){draw_loading("Preparing shaders (first start)",-1,0,0,0,0);aurora_end_frame();}
   aurora::webgpu::cache_capture(false);
   unsigned consoles=0;std::string names;const std::uint64_t p0=nimbus::pipes::before_total();
   for(const auto& r:kPrecompileRows){
@@ -1741,7 +1742,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   }
 #endif
   // ImGui's backend creates its pipeline in the first frame it draws: draw one loading frame here (GameCube games already drew theirs)
-  if(sys!=nimbus::sagas::input::System::GC&&aurora_begin_frame()){draw_loading("",0,0,0,0,0);aurora_end_frame();}
+  if(sys!=nimbus::sagas::input::System::GC&&aurora_begin_frame()){draw_loading("",-1,0,0,0,0);aurora_end_frame();}
   if(sys!=nimbus::sagas::input::System::GC)std::fprintf(stderr,"[pipes] front end prepared before play in %.0f ms (%u build threads)\n",std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count(),nimbus::pipes::build_threads());
   if(sys==nimbus::sagas::input::System::GC){
    // the effect settings reach lfx once per frame in overlay(); push them now (menu.init has loaded settings.ini) so the prewarm sees them
@@ -1763,11 +1764,24 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
 #endif
  }
  void loading_phase(){
+  const char* off=std::getenv("SAGAS_LOADING");
+  loading_hidden = off && off[0]=='0';
 #if EOP_NIMBUS_PROFILES
   if(precompile_all_mode()){precompile_all();finish_loading();return;}
 #endif
-  const char* off=std::getenv("SAGAS_LOADING");
-  if(!loading_enabled||(off&&off[0]=='0')){decode_startup([&]{draw_loading("",0,0,0,0,0);});pre_gate();if(failed)return;nimbus::pipes::open_gate();boot_lock();finish_loading();return;}   // 2.0 GS B1: play starts here; AOT: the boot lock (nothing compiles after this line)
+  if (!loading_enabled || loading_hidden) {
+   // Both GX examples supply RAM up front. Present the scene even on a
+   // warm start where there is no vertex-decoder benchmark to draw it.
+   auto startup = [&]{ draw_loading("",-1,0,0,0,0); };
+   if (!loading_hidden && aurora_begin_frame()) { startup(); aurora_end_frame(); }
+   decode_startup(startup);
+   pre_gate();
+   if (failed) return;
+   nimbus::pipes::open_gate();
+   boot_lock();
+   finish_loading();
+   return;
+  }
   const auto start=std::chrono::steady_clock::now();std::size_t done=0,total=0,tex_done=0,tex_total=0;
   bool tex_started=false,tex_ready=false;  // the preload starts once the host is done (it may unpack the pack first)
   while(!failed&&!loading_cancel){
@@ -1794,40 +1808,15 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   finish_loading();
  }
  void draw_loading(const std::string& label,double frac,std::size_t done,std::size_t total,std::size_t tex_done,std::size_t tex_total){
-  const ImVec2 d=ImGui::GetIO().DisplaySize;const float px=std::clamp(18.f*d.y/480.f,13.f,44.f);
-  // 2.0 (platform-agnostic): the Nimbus logo on the logo's own dark purple, for every game and console
-  ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0,0),d,IM_COL32(s::kLoadingBg[0],s::kLoadingBg[1],s::kLoadingBg[2],255));
-  menu.theme_push();if(hud.font)ImGui::PushFont(hud.font);
-  // 2.0 loading screen: bars in the logo's orange on a darker shade of its purple (no theme blue left on this screen)
-  ImGui::PushStyleColor(ImGuiCol_PlotHistogram,ImVec4(250/255.f,140/255.f,30/255.f,1.f));ImGui::PushStyleColor(ImGuiCol_WindowBg,s::SettingsMenu::rgb(s::palette().bg,0.f));
-  ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(s::kLoadingBg[0]*0.55f/255.f,s::kLoadingBg[1]*0.55f/255.f,s::kLoadingBg[2]*0.55f/255.f,1.f));
-  ImGui::SetNextWindowPos(ImVec2(d.x*.5f,d.y*.5f),ImGuiCond_Always,ImVec2(.5f,.5f));
-  ImGui::SetNextWindowSize(ImVec2(std::min(d.x*.86f,px*26),0),ImGuiCond_Always);
-  if(ImGui::Begin("##loading",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoFocusOnAppearing)){
-   if(hud.font)ImGui::SetWindowFontScale(hud.font==s::retro::S().font?s::retro::font_scale(px):px/s::PerformanceHud::kFontPx);
-   const float w=ImGui::GetContentRegionAvail().x,pad=ImGui::GetStyle().WindowPadding.x;
-   auto center=[&](const char* t,ImVec4 c){const float tw=ImGui::CalcTextSize(t).x;ImGui::SetCursorPosX(pad+std::max(0.f,(w-tw)*.5f));ImGui::TextColored(c,"%s",t);};
-   if(menu.loading_art){const float ih=std::min(px*9,w),iw=ih*float(s::kLoadingArtW)/float(s::kLoadingArtH);ImGui::SetCursorPosX(pad+(w-iw)*.5f);ImGui::Image(menu.loading_art,ImVec2(iw,ih));}   // aspect kept, centred
-   {std::string t=std::getenv("NIMBUS_GAME_TITLE")?std::getenv("NIMBUS_GAME_TITLE"):"Nimbus";   // 2.0: platform-agnostic fallback (was "Dragon Ball Z")
-   for(auto& ch:t)ch=char(std::toupper((unsigned char)ch));center(t.c_str(),s::SettingsMenu::rgb(s::palette().title));}
-   ImGui::Spacing();ImGui::Spacing();
-   char pct[32];
-   const bool host_done=host_waiting.load();
-   ImGui::TextUnformatted(host_done?"Game files ready":(label.empty()?"Loading game files":label.c_str()));
-   const float f=host_done?1.f:float(std::clamp(frac,0.0,1.0));std::snprintf(pct,sizeof pct,"%.0f%%",f*100);
-   ImGui::ProgressBar(f,ImVec2(-1,0),pct);
-   if(total){
-    ImGui::Spacing();char t[96];std::snprintf(t,sizeof t,"Preparing shaders  %zu / %zu",done,total);ImGui::TextUnformatted(t);
-    const float g=float(done)/float(total);std::snprintf(pct,sizeof pct,"%.0f%%",g*100);ImGui::ProgressBar(g,ImVec2(-1,0),pct);
-    ImGui::PushStyleColor(ImGuiCol_Text,s::SettingsMenu::rgb(s::palette().muted));ImGui::TextWrapped("Shaders are compiled once, on the first launch, so the game never pauses for them later.");ImGui::PopStyleColor();
-   }
-   if(!loading_note.empty()){ImGui::Spacing();ImGui::PushStyleColor(ImGuiCol_Text,s::SettingsMenu::rgb(s::palette().title));ImGui::TextWrapped("%s",loading_note.c_str());ImGui::PopStyleColor();}
-   if(tex_total){
-    ImGui::Spacing();char t[96];std::snprintf(t,sizeof t,"Loading HD textures  %zu / %zu",tex_done,tex_total);ImGui::TextUnformatted(t);
-    const float g=float(tex_done)/float(tex_total);std::snprintf(pct,sizeof pct,"%.0f%%",g*100);ImGui::ProgressBar(g,ImVec2(-1,0),pct);
-   }
-  }
-  ImGui::End();ImGui::PopStyleColor(3);if(hud.font)ImGui::PopFont();menu.theme_pop();
+  if (loading_hidden) return;
+  const bool ready = loading_enabled && host_waiting.load();
+  const std::string_view status = ready ? "Host ready" : std::string_view(label);
+  const eop::loading::Progress state{status, ready ? 1.0 : frac, done, total, tex_done, tex_total, loading_note};
+  const ImVec2 d = ImGui::GetIO().DisplaySize;
+  const float scale = std::min(d.x/640.f,d.y/480.f);
+  eop::loading::draw(*ImGui::GetBackgroundDrawList(), d,
+      s::nui::font(s::nui::kBold,32.f*scale), s::nui::font(s::nui::kReg,std::max(12.f,16.f*scale)),
+      state, float(ImGui::GetTime()));
  }
  // Jobs pushed but not finished by the GPU thread (deferred vertex decode
  // reads guest arrays until then). drained wakes wait_drained().
@@ -2322,7 +2311,12 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
    if(const PrecompileRow* first=precompile_first()){cache=precompile_root()+"/"+first->dir;std::error_code ec;std::filesystem::create_directories(cache,ec);}
    aurora::webgpu::cache_capture(true);}
 #endif
-  AuroraConfig c{};bool auto_vulkan=false;static const std::string window_title=[]{const char* t=std::getenv("NIMBUS_GAME_TITLE");return (t&&*t)?std::string("Nimbus - ")+t:std::string("Nimbus");}();   /*  "Nimbus - <title>" in every build (was "Nimbus GX Renderer - ") */c.appName=window_title.c_str();
+  AuroraConfig c{};bool auto_vulkan=false;
+  static const std::string window_title=[]{
+   const char* t=std::getenv("NIMBUS_GAME_TITLE");
+   return (t&&*t) ? std::string("Eye of Providence - ")+t : std::string("Eye of Providence");
+  }();
+  c.appName=window_title.c_str();
   // SAGAS_RESOURCES: folder of the bundled pipeline seed (initial_pipeline_cache.db), set by the host.
   if(const char* res=std::getenv("SAGAS_RESOURCES");res&&*res)c.resourcesPath=res;
   else if(const char* man=std::getenv("NIMBUS_PIPELINE_MANIFEST");man&&*man)c.resourcesPath=man;   // 2.0 GS B3: the game's manifest folder holds the aurora seed (initial_pipeline_cache.db), gecore.bin and gscore.bin
