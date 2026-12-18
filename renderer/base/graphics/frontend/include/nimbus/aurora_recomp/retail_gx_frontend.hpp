@@ -16,7 +16,6 @@
 #include <array>
 #include <cstdint>
 #include <deque>
-#include <map>
 #include <memory>
 #include <span>
 #include <vector>
@@ -153,16 +152,22 @@ class RetailGxFrontend final {
   void send_packet();
 
   NimbusGxShadow shadow_;
-  // TMEM preloads (BP 0x63, GXPreLoadEntireTexture): the source bytes as they were at the load, by even-bank TMEM
-  // byte offset. A map bound as preloaded (IMAGE1 bit 21) samples these, not RAM: games reuse the RAM once the
-  // texture is in TMEM (Harvest Moon: A Wonderful Life's font). A load replaced by a later one that overlaps it is
-  // kept a while in tmem_retired_, for packets that may still read it.
-  struct TmemPreload {
-    std::uint32_t tmem_bytes{};
+  // TMEM (1 MiB, the even bank then the odd) as preloads (BP 0x63, GXPreLoadEntireTexture) fill it. A map bound as
+  // preloaded (IMAGE1 bit 21) samples TMEM, not RAM: games reuse the RAM once a texture is loaded (Harvest Moon: A
+  // Wonderful Life's font), or stream parts of a texture into TMEM. Such a bind is published with a copy of its
+  // bytes from TMEM in RAM layout (tmem_image), made once per load generation; copies a packet may still read are
+  // kept a while in tmem_retired_.
+  std::vector<std::uint8_t> tmem_;
+  std::uint64_t tmem_generation_ = 0;
+  struct TmemImage {
+    std::uint32_t even{}, odd{}, size{};
+    bool rgba8{};
+    std::uint64_t generation{};
     std::shared_ptr<std::vector<std::uint8_t>> bytes;
   };
-  std::map<std::uint32_t, TmemPreload> tmem_preloads_;
+  TmemImage tmem_last_;
   std::deque<std::shared_ptr<std::vector<std::uint8_t>>> tmem_retired_;
+  const std::vector<std::uint8_t>* tmem_image(std::uint32_t even, std::uint32_t odd, std::uint32_t size, bool rgba8);
   std::vector<std::uint8_t> fifo_buffer_;  // a partial command waiting for the rest
   PacketSink* sink_ = nullptr;
   bool delivering_ = false;                // a stream entry is running

@@ -188,21 +188,18 @@ void RetailGxFrontend::on_resource(void* self, const NimbusGxResourceNote* n) {
   r.copy_clear = n->copy_clear;
   r.host_data = nullptr;
   r.host_available = 0u;
-  // A map bound as preloaded (IMAGE1 bit 21; TMEM offset bits 0-14, 32-byte lines) reads the bytes of its load.
-  if (n->kind == NIMBUS_GXN_IMAGE && n->index < NIMBUS_GXS_TEXMAPS && !f.tmem_preloads_.empty()) {
-    const std::uint8_t r1 = static_cast<std::uint8_t>(n->index < 4u ? 0x8Cu + n->index : 0xACu + n->index - 4u);
+  // A map bound as preloaded (IMAGE1 bit 21; TMEM offset bits 0-14 in 32-byte lines, the odd bank's in IMAGE2)
+  // reads TMEM as the preloads left it.
+  if (n->kind == NIMBUS_GXN_IMAGE && n->index < NIMBUS_GXS_TEXMAPS && !f.tmem_.empty()) {
+    const std::uint32_t m = n->index;
+    const std::uint8_t r1 = static_cast<std::uint8_t>(m < 4u ? 0x8Cu + m : 0xACu + m - 4u);
+    const std::uint8_t r2 = static_cast<std::uint8_t>(m < 4u ? 0x90u + m : 0xB0u + m - 4u);
     const std::uint32_t image1 = f.shadow_.bp.value[r1];
-    if (f.shadow_.bp.set[r1] && ((image1 >> 21) & 1u) != 0u) {
-      const std::uint32_t even = (image1 & 0x7FFFu) << 5;
-      auto it = f.tmem_preloads_.upper_bound(even);
-      if (it != f.tmem_preloads_.begin()) {
-        --it;
-        const std::uint32_t skip = even - it->first;
-        if (skip < it->second.tmem_bytes && it->second.bytes->size() > skip) {
-          r.host_data = it->second.bytes->data() + skip;
-          r.host_available = static_cast<std::uint32_t>(it->second.bytes->size() - skip);
-        }
-      }
+    if (f.shadow_.bp.set[r1] && ((image1 >> 21) & 1u) != 0u && n->size != 0u) {
+      const auto* image = f.tmem_image((image1 & 0x7FFFu) << 5, (f.shadow_.bp.value[r2] & 0x7FFFu) << 5, n->size,
+                                       n->format == 6u);
+      r.host_data = image->data();
+      r.host_available = static_cast<std::uint32_t>(image->size());
     }
   }
   f.send_packet();
@@ -618,31 +615,58 @@ void RetailGxFrontend::bp_write(std::uint8_t reg, std::uint32_t value) {
 }
 
 // A TMEM preload (BP 0x63 after the source 0x60 and the even / odd bank lines 0x61 / 0x62): tile count bits 0-14
-// (32-byte lines), type bits 15-16 (3: RGBA8, a 32-byte line to each bank per tile, so twice the source bytes).
-// The source bytes are kept as RAM held them, in RAM layout, so a preloaded map decodes like any other.
+// (32-byte lines), type bits 15-16 (3: RGBA8, each tile a line to the even bank then a line to the odd). A load that
+// runs past the end of TMEM is cut there.
 void RetailGxFrontend::tmem_preload(std::uint32_t mode) {
+  constexpr std::uint32_t kTmem = 1u << 20, kLine = 32u;
   const std::uint32_t lines = mode & 0x7FFFu;
   const bool rgba8 = ((mode >> 15) & 3u) == 3u;
   const std::uint32_t src = (shadow_.bp.value[0x60] & 0x1FFFFFu) << 5;
-  const std::uint32_t even = (shadow_.bp.value[0x61] & 0x7FFFu) << 5;
-  const std::uint32_t tmem_bytes = lines * 32u, bytes = tmem_bytes * (rgba8 ? 2u : 1u);
+  std::uint32_t even = (shadow_.bp.value[0x61] & 0x7FFFu) * kLine, odd = (shadow_.bp.value[0x62] & 0x7FFFu) * kLine;
+  const std::uint32_t bytes = lines * kLine * (rgba8 ? 2u : 1u);
   NimbusHostRange range{};
   if (lines == 0u || !nimbus_guest_map_lookup(&shadow_.resolver, src, bytes, NIMBUS_GUEST_SPACE_PHYSICAL,
                                               NIMBUS_GUEST_USE_TEXTURE, &range))
     return;
-  // the loads this one overwrites (in the even bank) leave
-  for (auto it = tmem_preloads_.begin(); it != tmem_preloads_.end();) {
-    if (it->first < even + tmem_bytes && even < it->first + it->second.tmem_bytes) {
-      tmem_retired_.push_back(std::move(it->second.bytes));
-      it = tmem_preloads_.erase(it);
-    } else {
-      ++it;
+  if (tmem_.size() != kTmem) tmem_.assign(kTmem, 0u);
+  const auto* from = static_cast<const std::uint8_t*>(range.data);
+  const std::uint32_t have = std::min(bytes, range.available);
+  if (!rgba8) {
+    const std::uint32_t n = even < kTmem ? std::min(have, kTmem - even) : 0u;
+    std::memcpy(tmem_.data() + even, from, n);
+  } else {
+    for (std::uint32_t at = 0; at + 2u * kLine <= have && even + kLine <= kTmem && odd + kLine <= kTmem;
+         at += 2u * kLine, even += kLine, odd += kLine) {
+      std::memcpy(tmem_.data() + even, from + at, kLine);
+      std::memcpy(tmem_.data() + odd, from + at + kLine, kLine);
     }
   }
+  ++tmem_generation_;
+}
+
+// The bytes of a preloaded image as TMEM holds them now, in RAM layout (RGBA8: the even and odd bank lines
+// interleaved again), `size` of them; past the end of TMEM, zeros. One copy per load generation and image.
+const std::vector<std::uint8_t>* RetailGxFrontend::tmem_image(std::uint32_t even, std::uint32_t odd,
+                                                              std::uint32_t size, bool rgba8) {
+  constexpr std::uint32_t kTmem = 1u << 20, kLine = 32u;
+  TmemImage& last = tmem_last_;
+  if (last.bytes && last.generation == tmem_generation_ && last.even == even && last.odd == odd &&
+      last.size == size && last.rgba8 == rgba8)
+    return last.bytes.get();
+  if (last.bytes) tmem_retired_.push_back(std::move(last.bytes));
   while (tmem_retired_.size() > 64u) tmem_retired_.pop_front();
-  const auto* from = static_cast<const std::uint8_t*>(range.data);
-  auto copy = std::make_shared<std::vector<std::uint8_t>>(from, from + std::min(bytes, range.available));
-  tmem_preloads_[even] = TmemPreload{tmem_bytes, std::move(copy)};
+  auto out = std::make_shared<std::vector<std::uint8_t>>(size, std::uint8_t{0});
+  if (!rgba8) {
+    if (even < kTmem) std::memcpy(out->data(), tmem_.data() + even, std::min(size, kTmem - even));
+  } else {
+    for (std::uint32_t at = 0; at + 2u * kLine <= size && even + kLine <= kTmem && odd + kLine <= kTmem;
+         at += 2u * kLine, even += kLine, odd += kLine) {
+      std::memcpy(out->data() + at, tmem_.data() + even, kLine);
+      std::memcpy(out->data() + at + kLine, tmem_.data() + odd, kLine);
+    }
+  }
+  last = TmemImage{even, odd, size, rgba8, tmem_generation_, std::move(out)};
+  return last.bytes.get();
 }
 
 // ---- the parser ----
