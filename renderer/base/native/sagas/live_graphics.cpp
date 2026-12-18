@@ -73,6 +73,7 @@ static void nimbus_pin_thread_from_env(const char* var) {
 #endif
 #include <pthread.h>
 #include <nimbus/aurora_recomp/retail_gx_frontend.hpp>
+#include "gfx/depth_peek.hpp"
 #include "gfx/gpu_decode.hpp"
 #include "gfx/gxcore_draw.hpp"
 #include "gfx/pipeline_cache.hpp"
@@ -3669,6 +3670,13 @@ extern "C" void sagas_gx_graphics_max_speed(void* opaque,double speed){if(std::i
 // Save states: wait for the GX stream to drain, then serialize the GPU state
 // as a command stream (returns its size; copies when cap is large enough).
 extern "C" void sagas_gx_stream_sync(void* opaque){static_cast<Live*>(opaque)->stream_sync();}
+// GXPeekZ for hosts (0.1.3): the latest depth snapshot at EFB (x, y); each call arms the next snapshot.
+extern "C" int sagas_gx_efb_peek_z(void* opaque,unsigned x,unsigned y,unsigned* z){
+ (void)opaque;namespace dp=aurora::gfx::depth_peek;
+ if(!z||!dp::available())return 0;
+ dp::request_snapshot();
+ std::uint32_t v=0;if(!dp::read_latest(static_cast<std::uint16_t>(x),static_cast<std::uint16_t>(y),v))return 0;
+ *z=v;return 1;}
 // 1 once the window was closed or the renderer stopped, so the host can shut down cleanly (card, profile)
 extern "C" int sagas_gx_graphics_closed(void* opaque){return static_cast<Live*>(opaque)->failed.load()?1:0;}
 extern "C" unsigned long sagas_gx_state_save(void* opaque,void* out,unsigned long cap){

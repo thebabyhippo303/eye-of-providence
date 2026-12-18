@@ -117,6 +117,10 @@ void sagas_gx_stream_present(void* opaque, unsigned address);
 void sagas_gx_stream_reset(void* opaque);                             /* drops the stream's state (a reset or load) */
 void sagas_gx_stream_set_sync(void* opaque, SagasGxTokenCallback token, SagasGxFinishCallback finish, void* user);
 void sagas_gx_stream_sync(void* opaque);
+/* GXPeekZ: the depth (Z24) at EFB pixel (x, y) of 640 x 528, from the latest depth snapshot (one presented frame old;
+   every call keeps snapshots coming). Returns 0 until the first snapshot (or without depth read-back), 1 with *z set.
+   Since 0.1.3. */
+int sagas_gx_efb_peek_z(void* opaque, unsigned x, unsigned y, unsigned* z);
 /* Raw GameCube FIFO bytes, in program order with typed records (ignored by NIMBUS_GX_NO_FIFO builds): */
 void sagas_gx_stream_write(void* opaque, const void* bytes, unsigned size);
 /* Low-level synchronous entry for one complete FIFO command with a known size.
