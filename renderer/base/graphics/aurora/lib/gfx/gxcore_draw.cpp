@@ -336,13 +336,33 @@ static uint64_t pack_budget_mb() {
 // Live pack budget: starts from pack_budget_mb() and follows the machine's free memory (tex_budget_adapt, called
 // from tex_upload_frame every ~300 frames). Fixed when GC_TEX_BUDGET_MB is set.
 uint64_t g_packBudgetLive = 0;
+// Original textures are cached decoded (RGBA8, 4 bytes a texel), so a stadium-sized scene can hold several hundred
+// MiB: Beyblade VForce's battle intro uses ~390 MiB in ~690 textures. A fixed 64 MiB / 512-entry cache evicted
+// them every picture and decoded them again (~250 ms a picture on the renderer's GPU thread). Sized from memory
+// like the pack budget, smaller: 1/4 of what is available, at most 1/8 of the system, within 256..1024 MiB
+// (Android 128..512). GC_TEX_ORIG_MB overrides.
+static uint64_t orig_budget_mb() {
+  static uint64_t mb = [] {
+    if (const char* e = NIMBUS_DEVENV("GC_TEX_ORIG_MB")) return uint64_t(std::max(64L, std::atol(e)));
+#if defined(__ANDROID__)
+    const uint64_t lo = 128, hi = 512;
+#else
+    const uint64_t lo = 256, hi = 1024;
+#endif
+    uint64_t total, avail; sys_mem_mb(&total, &avail);
+    const uint64_t b = total ? std::clamp<uint64_t>(std::min(avail / 4, total / 8), lo, hi) : lo;
+    Log.info("texture cache budget: {} MiB (system {} MiB, available {} MiB; GC_TEX_ORIG_MB overrides)", b, total, avail);
+    return b;
+  }();
+  return mb;
+}
 uint64_t texture_cache_byte_limit() {
   if (!g_packBudgetLive) g_packBudgetLive = pack_budget_mb() << 20;
   const uint64_t pack_budget = g_packBudgetLive;
-  return (g_texturePackOn.load(std::memory_order_relaxed) && !g_texturePack.files.empty()) ? pack_budget : 64ull << 20;
+  return (g_texturePackOn.load(std::memory_order_relaxed) && !g_texturePack.files.empty()) ? pack_budget : orig_budget_mb() << 20;
 }
 size_t texture_cache_entry_limit() {
-  return (g_texturePackOn.load(std::memory_order_relaxed) && !g_texturePack.files.empty()) ? 8192 : 512;
+  return 8192;
 }
 
 // The pack file for this texture at the current tier, or nullptr.
