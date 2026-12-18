@@ -179,7 +179,10 @@ bool DrawAssembler::take_resource(const RenderResourcePacket& r) {
       t.resolved = true;
     } else if (resolver_ != nullptr) {
       NimbusHostRange image{}, palette{};
-      if (!resolve_auto(resolver_, r.address, r.size, NIMBUS_GUEST_USE_TEXTURE, &image)) {
+      if (r.host_data != nullptr) {  // a TMEM preload: the bytes of the load, not RAM now
+        image.data = const_cast<void*>(r.host_data);
+        image.available = r.host_available;
+      } else if (!resolve_auto(resolver_, r.address, r.size, NIMBUS_GUEST_USE_TEXTURE, &image)) {
         texture_ = t;  // the binding still changes
         return refuse("texture outside guest memory");
       }

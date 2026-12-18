@@ -15,6 +15,9 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -135,6 +138,7 @@ class RetailGxFrontend final {
                  std::size_t offset, std::uint32_t depth);
   bool fail(const char* why, std::uint8_t op, std::size_t at, Details details = {});
   void bp_write(std::uint8_t reg, std::uint32_t value);
+  void tmem_preload(std::uint32_t mode);
   // value entries: the recorded-stream count, the command's frame offset, the frame cursor after it
   bool count_command(std::uint32_t n);
   std::size_t command_offset() const;
@@ -149,6 +153,16 @@ class RetailGxFrontend final {
   void send_packet();
 
   NimbusGxShadow shadow_;
+  // TMEM preloads (BP 0x63, GXPreLoadEntireTexture): the source bytes as they were at the load, by even-bank TMEM
+  // byte offset. A map bound as preloaded (IMAGE1 bit 21) samples these, not RAM: games reuse the RAM once the
+  // texture is in TMEM (Harvest Moon: A Wonderful Life's font). A load replaced by a later one that overlaps it is
+  // kept a while in tmem_retired_, for packets that may still read it.
+  struct TmemPreload {
+    std::uint32_t tmem_bytes{};
+    std::shared_ptr<std::vector<std::uint8_t>> bytes;
+  };
+  std::map<std::uint32_t, TmemPreload> tmem_preloads_;
+  std::deque<std::shared_ptr<std::vector<std::uint8_t>>> tmem_retired_;
   std::vector<std::uint8_t> fifo_buffer_;  // a partial command waiting for the rest
   PacketSink* sink_ = nullptr;
   bool delivering_ = false;                // a stream entry is running

@@ -57,6 +57,9 @@ struct RenderResourcePacket {
   std::uint32_t width{}, height{};                                          // images, copies
   std::uint32_t tlut_address{}, tlut_format{}, tlut_entries{};              // colour-index images
   std::uint32_t copy_src_x{}, copy_src_y{}, copy_clear{};                   // copies
+  // An image the front end already holds the bytes of (a TMEM preload): read these, not guest RAM at `address`.
+  const void* host_data{};
+  std::uint32_t host_available{};
 };
 
 // DrawTransform::transform_flags
