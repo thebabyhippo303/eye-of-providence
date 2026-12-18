@@ -16,7 +16,7 @@ include(CMakePackageConfigHelpers)
 
 set(EOP_PACKAGE_VERSION "${PROJECT_VERSION}")
 if(NOT EOP_PACKAGE_VERSION)
-  set(EOP_PACKAGE_VERSION 0.1.1)   # (until the root project() names a version)
+  set(EOP_PACKAGE_VERSION 0.1.2)   # (until the root project() names a version)
 endif()
 set(EOP_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/EyeOfProvidence")
 set(EOP_INSTALL_DATADIR "${CMAKE_INSTALL_DATADIR}/eye-of-providence")
