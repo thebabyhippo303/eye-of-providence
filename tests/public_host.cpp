@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Exercise the same C ABI used by external hosts, without private renderer headers.
 #include <providence/eop.h>
+#include <providence/frame_queue.h>
 #include <providence/raster_frame.h>
 #include <providence/gx_copy.h>
 #include <cstdint>
@@ -53,6 +54,36 @@ Bytes draw(EopContext* context, Bytes data, unsigned width, unsigned height) {
 
 // Convert the reference producer's records-first layout to the layout used by
 // a live GS collector. Vertex and upload addresses are relative to the blob.
+// Use the public packet and image for every console. Rejections, frame
+// ownership and pixel reuse must work in both modes.
+void queued(EopContext* ctx, const Bytes& source, const Bytes& reference, bool threaded) {
+  EopFrameQueue queue{};
+  uint8_t* front = nullptr;
+  size_t capacity = 0;
+  require(eop_queue_init(&queue,threaded)==int(threaded), "Queue initialization failed.");
+  require(!eop_queue_receive(&queue,0), "Empty queue returned a frame.");
+  for (uint64_t field=1; field<=3; ++field) {
+    require(eop_queue_send(&queue,ctx,source.data(),source.size(),field,1), "Could not enqueue.");
+    require(!eop_queue_send(&queue,ctx,source.data(),source.size(),field,1), "Overwrote an outstanding packet.");
+    require(!eop_queue_swap_pixels(&queue,&front,&capacity), "Took pixels while busy.");
+    const EopFrameResult* result=eop_queue_receive(&queue,0);
+    if (!result) result=eop_queue_receive(&queue,1);
+    require(result && result->accepted && result->valid && result->field==field &&
+            result->packet==source.data(), "Incorrect queue result.");
+    require(size_t(result->width)*result->height*4==reference.size(), "Wrong picture size.");
+    require(eop_queue_swap_pixels(&queue,&front,&capacity) && capacity>=reference.size(), "No front buffer.");
+    require(!eop_queue_swap_pixels(&queue,&front,&capacity), "Consumed a result twice.");
+    require(std::equal(reference.begin(),reference.end(),front), "Queued picture changed.");
+    require(eop_queue_send(&queue,ctx,source.data(),1,field,1), "Could not enqueue short frame.");
+    result=eop_queue_receive(&queue,1);
+    require(result && !result->accepted && !result->valid && result->error[0], "Missing failure details.");
+    require(std::equal(reference.begin(),reference.end(),front), "Failure changed the caller's picture.");
+  }
+  require(eop_queue_send(&queue,ctx,source.data(),source.size(),9,1), "Could not submit final frame.");
+  eop_queue_destroy(&queue); // also waits for the last outstanding packet
+  std::free(front);
+}
+
 void gs_layouts(EopContext* ctx, const Bytes& src, unsigned width, unsigned height, const Bytes& expected) {
   NimbusGsFrameHeader h{};
   require(src.size() >= sizeof h, "Short GS reference.");
@@ -131,6 +162,20 @@ void replay(const char* console, const char* input, const char* edited, const ch
   wrong[0] ^= 0x40;
   refused(eop_submit(ctx.get(), wrong.data(), wrong.size()));
   auto first = draw(ctx.get(), source, width, height);
+  if (!std::strcmp(console, "psp")) {
+    // The 480-pixel rows have 128 bytes of GPU padding. Exercise a second
+    // read of the same picture and the same staging buffer with an odd address.
+    Bytes guarded(first.size() + 2, 0xa7);
+    for (int i = 0; i < 3; ++i) {
+      std::fill(guarded.begin() + 1, guarded.end() - 1, 0x31);
+      require(eop_read_rgba8(ctx.get(), guarded.data()+1, first.size(), &w, &h),
+              "Repeated PSP readback failed.");
+      require(w == width && h == height && guarded.front() == 0xa7 && guarded.back() == 0xa7,
+              "PSP readback overwrote a guard byte or returned incorrect dimensions.");
+      require(std::equal(first.begin(), first.end(), guarded.begin()+1),
+              "Unaligned PSP readback changed the picture.");
+    }
+  }
   if (!std::strcmp(console,"ps2")) gs_layouts(ctx.get(),source,width,height,first);
   if (!std::strcmp(console,"gc")) {
     gc_copies(ctx.get(),source,width,height,first);
@@ -144,6 +189,8 @@ void replay(const char* console, const char* input, const char* edited, const ch
   auto last = draw(ctx.get(), source, width, height);
   require(first == last, "Replaying the original after an edit changed pixels.");
   require(first != other, "The named edit failed to change the picture.");
+  queued(ctx.get(),source,first,false);
+  queued(ctx.get(),source,first,true);
   int largest = 0;
   for (size_t i=0; i<first.size(); ++i)
     largest = std::max(largest, std::abs(int(first[i]) - int(reference[i])));

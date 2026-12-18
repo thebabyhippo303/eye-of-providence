@@ -174,6 +174,32 @@ int main(void) {
       ++patches;
     }
   CHECK(patches==2);
+
+  /* A display can repeat even though its field and sequence advance. */
+  EopPspDisplay next = display;
+  ++next.sequence;
+  ++next.field;
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !nimbus_ge_frame_validate(f,bytes) && (f->flags & NGE_FRAME_REPEAT));
+  CHECK(f->field == next.field && f->frame_seq == next.sequence);
+  next.address += 0x88000;
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !(f->flags & NGE_FRAME_REPEAT));
+  next.stride = 480;
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !(f->flags & NGE_FRAME_REPEAT));
+  next.format = 2;
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !(f->flags & NGE_FRAME_REPEAT));
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && (f->flags & NGE_FRAME_REPEAT));
+  q[0] = op(0x0c, 0);
+  CHECK(eop_psp_producer_list(p,30,BASE,0)==EOP_PSP_DONE);
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !(f->flags & NGE_FRAME_REPEAT));
+  CHECK(eop_psp_producer_reset(p));
+  f = eop_psp_producer_finish(p, &next, &bytes);
+  CHECK(f && !(f->flags & NGE_FRAME_REPEAT));
   eop_psp_producer_close(p);
   eop_psp_producer_close(other);
   eop_psp_producer_close(NULL);

@@ -357,12 +357,17 @@ extern "C" int eop_read_rgba8(EopContext* ctx, void* dst, size_t cap, unsigned* 
   size_t required = size_t(*w) * *h * 4;
   if (cap < required) return fail("The RGBA output buffer is too small.");
   try {
+    auto& instance = ctx->gpu.instance;
+    if (ctx->portable) {
+      const bool copied = ctx->portable->read_picture_opaque(instance, dst, cap);
+      if (ctx->gpu.failed) return fail_terminal(ctx->gpu.failure);
+      return copied ? 1 : fail("GPU readback did not return the expected portable picture.");
+    }
     std::vector<uint8_t> rgba;
     unsigned width = *w, height = *h;
-    auto& instance = ctx->gpu.instance;
     std::string error;
-    bool ok = ctx->backend ? ctx->backend->read_rgba8(rgba, error) : ctx->raster ? ctx->raster->read_picture(instance, &rgba, &width, &height)
-                          : ctx->portable->read_picture(instance, &rgba, &width, &height);
+    bool ok = ctx->backend ? ctx->backend->read_rgba8(rgba, error)
+                           : ctx->raster->read_picture(instance, &rgba, &width, &height);
     if (ctx->gpu.failed) return fail_terminal(ctx->gpu.failure);
     if (!ok || width != *w || height != *h || rgba.size() != required)
       return fail(error.empty() ? "GPU readback did not return the expected picture." : error.c_str());

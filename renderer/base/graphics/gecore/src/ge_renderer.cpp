@@ -2266,21 +2266,56 @@ struct GeRenderer::Impl {
     for (unsigned r = 0; r < h; r++) std::memcpy(out->data() + size_t(r) * w * 4, p + size_t(r) * row, size_t(w) * 4);
     buf.Unmap(); return true;
   }
-  bool readback(const wgpu::Instance& inst, const wgpu::Texture& tex, unsigned x, unsigned y, unsigned w, unsigned h, std::vector<uint8_t>* out) {
-    if (!tex || !w || !h) return false;
+  // One synchronous map at a time per renderer. Only an unmapped buffer
+  // returns to this slot. In particular, never reuse a timed-out map.
+  wgpu::Buffer readback_buffer;
+  bool readback(const wgpu::Instance& inst, const wgpu::Texture& tex, unsigned x, unsigned y,
+                unsigned w, unsigned h, std::vector<uint8_t>* out, uint8_t* opaque = nullptr) {
+    if (!tex || !w || !h || w > (UINT32_MAX - 255u) / 4) return false;
     const uint32_t row = (w * 4 + 255) & ~255u;
-    const wgpu::BufferDescriptor bd{.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, .size = uint64_t(row) * h};
-    auto buf = dev.CreateBuffer(&bd); auto enc = dev.CreateCommandEncoder();
-    const wgpu::TexelCopyTextureInfo from{.texture = tex, .origin = {x, y, 0}}; const wgpu::TexelCopyBufferInfo to{.layout = {.bytesPerRow = row, .rowsPerImage = h}, .buffer = buf};
-    const wgpu::Extent3D e{w, h, 1}; enc.CopyTextureToBuffer(&from, &to, &e); auto cb = enc.Finish(); queue.Submit(1, &cb);
+    const uint64_t bytes = uint64_t(row) * h;
+    if (bytes > SIZE_MAX) return false;
+    auto buf = std::move(readback_buffer);
+    if (!buf || buf.GetSize() < bytes) {
+      const wgpu::BufferDescriptor bd{.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, .size = bytes};
+      buf = dev.CreateBuffer(&bd);
+    }
+    if (!buf) return false;
+    auto enc = dev.CreateCommandEncoder();
+    const wgpu::TexelCopyTextureInfo from{.texture = tex, .origin = {x, y, 0}};
+    const wgpu::TexelCopyBufferInfo to{.layout = {.bytesPerRow = row, .rowsPerImage = h}, .buffer = buf};
+    const wgpu::Extent3D e{w, h, 1};
+    enc.CopyTextureToBuffer(&from, &to, &e);
+    auto cb = enc.Finish();
+    queue.Submit(1, &cb);
     // A timed-out wait can leave the callback pending until device shutdown.
     const auto ok = std::make_shared<bool>(false);
-    auto fut = buf.MapAsync(wgpu::MapMode::Read, 0, uint64_t(row) * h, wgpu::CallbackMode::WaitAnyOnly,
+    auto fut = buf.MapAsync(wgpu::MapMode::Read, 0, bytes, wgpu::CallbackMode::WaitAnyOnly,
                             [ok](wgpu::MapAsyncStatus s, wgpu::StringView) { *ok = s == wgpu::MapAsyncStatus::Success; });
     if (inst.WaitAny(fut, 10000000000ull) != wgpu::WaitStatus::Success || !*ok) return false;
-    const auto* p = static_cast<const uint8_t*>(buf.GetConstMappedRange()); out->resize(size_t(w) * h * 4);
-    for (unsigned r = 0; r < h; r++) std::memcpy(out->data() + size_t(r) * w * 4, p + size_t(r) * row, size_t(w) * 4);
-    buf.Unmap(); return true;
+    const auto* p = static_cast<const uint8_t*>(buf.GetConstMappedRange(0, bytes));
+    if (!p) { buf.Unmap(); return false; }
+    if (out) out->resize(size_t(w) * h * 4);
+    for (unsigned r = 0; r < h; ++r) {
+      const auto* src = p + size_t(r) * row;
+      const size_t start = size_t(r) * w * 4;
+      if (opaque) {
+        // Copy directly to the host, even if it supplied an unaligned buffer.
+        // Set display alpha in the same pass and leave GE target alpha intact.
+        auto* dst = opaque + start;
+        for (size_t i = 0; i < size_t(w) * 4; i += 4) {
+          uint8_t pixel[4];
+          std::memcpy(pixel, src + i, 4);
+          pixel[3] = 255;
+          std::memcpy(dst + i, pixel, 4);
+        }
+      } else {
+        std::memcpy(out->data() + start, src, size_t(w) * 4);
+      }
+    }
+    buf.Unmap();
+    readback_buffer = std::move(buf);
+    return true;
   }
 };
 
@@ -2424,6 +2459,11 @@ bool GeRenderer::read_picture(const wgpu::Instance& inst,std::vector<uint8_t>* r
   const bool ok=I.readback(inst,I.picture,0,0,*w,*h,rgba);
   if(audit)std::fprintf(stderr,"[gedisplay-read-end] field %llu nowfield %llu picture %p nowpicture %p ok %u size %zu fnv %016llx\n",(unsigned long long)field,(unsigned long long)I.cur_field,static_cast<void*>(handle),static_cast<void*>(I.picture.Get()),unsigned(ok),ok?rgba->size():0,(unsigned long long)(ok?display_audit_hash(rgba->data(),rgba->size()):0));
   return ok;
+}
+bool GeRenderer::read_picture_opaque(const wgpu::Instance& inst, void* dst, size_t capacity) {
+  const unsigned w = picture_width(), h = picture_height();
+  if (!dst || !impl_->picture || !h || w > capacity / 4 / h) return false;
+  return impl_->readback(inst, impl_->picture, 0, 0, w, h, nullptr, static_cast<uint8_t*>(dst));
 }
 // Region in logical pixels, returned at the renderer's scale (a target kept at another internal scale is resampled, nearest).
 bool GeRenderer::read_target(const wgpu::Instance& inst, uint32_t fb, uint32_t psm, uint32_t stride, unsigned x, unsigned y, unsigned w, unsigned h, std::vector<uint8_t>* rgba) {

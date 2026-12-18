@@ -63,6 +63,9 @@ struct NgeDecoder {
   uint64_t now_ns;
   uint64_t cb_h[8]; uint32_t cb_off[8], cb_n[8]; unsigned cb_len, cb_next;   /* PERF: CLUT blobs appended this field (hash, offset, bytes): a texture record whose CLUT bytes equal an earlier one reuses its blob, so the renderer's per-frame texture memo hits (same offset = same bytes) */
   uint64_t seal_hash; uint8_t seal_hash_ok;   /* repeat_by_hash: hash of the previous sealed field's records+blob (not saved: a load just misses once) */
+  uint64_t display_cmds;
+  uint32_t last_fb, last_stride, last_psm;
+  int last_display_valid;
   NgeEvent evq[NGE_EVENT_QUEUE]; uint32_t ev_head, ev_n;
   /* frame builder */
   Buf recs, blob; uint32_t rec_count, oom;
@@ -260,7 +263,11 @@ void nge_dec_reset_state(NgeDecoder* d) {
 }
 const NgeStats* nge_dec_stats(const NgeDecoder* d) { return &d->st; }
 const NgePerf* nge_dec_perf(const NgeDecoder* d) { return &d->perf; }
-void nge_dec_invalidate_mem(NgeDecoder* d) { d->wr_epoch++; }
+void nge_dec_invalidate_mem(NgeDecoder* d) {
+  d->wr_epoch++;
+  d->last_display_valid = 0;
+  d->seal_hash_ok = 0;
+}
 uint64_t nge_dec_time_ns(const NgeDecoder* d) { return d->now_ns; }
 void nge_dec_set_time_ns(NgeDecoder* d, uint64_t ns) { d->now_ns = ns; }
 const uint32_t* nge_dec_regs(const NgeDecoder* d) { return d->reg; }
@@ -932,6 +939,24 @@ static const uint32_t kRecSize[12] = {0, sizeof(NimbusGeState), sizeof(NimbusGeT
 uint64_t nge_frame_digest(const void* f, size_t n) { return nge_xxh64(f, n, 0); }
 
 void* nge_dec_seal(NgeDecoder* d, uint32_t flags, uint64_t field, uint64_t frame_seq, size_t* bytes) {
+  /* A flip is itself a record. Test before resolve_displays appends a
+   * synthetic target. A different buffer, format or stride still needs
+   * presentation even when the guest has executed no commands. */
+  if (d->opt.repeat_display) {
+    const int valid = d->ndisp == 1 && d->disp_rec[0] != (size_t)-1 &&
+                      !(flags & (NGE_FRAME_BLANK | NGE_FRAME_REPEAT)) && !d->oom && !d->nuns && !d->uns_dropped;
+    if (valid) {
+      const NimbusGeDisplay* display = (const NimbusGeDisplay*)(const void*)(d->recs.p + d->disp_rec[0]);
+      if (d->last_display_valid && d->rec_count == 1 && d->display_cmds == d->st.cmds &&
+          d->last_fb == display->fb_addr && d->last_psm == display->psm && d->last_stride == display->stride)
+        flags |= NGE_FRAME_REPEAT;
+      d->last_fb = display->fb_addr;
+      d->last_psm = display->psm;
+      d->last_stride = display->stride;
+      d->display_cmds = d->st.cmds;
+    }
+    d->last_display_valid = valid;
+  }
   resolve_displays(d);
   size_t blob_off = (sizeof(NimbusGeFrameHeader) + d->recs.n + 15u) & ~(size_t)15, blob_bytes = (d->blob.n + 15u) & ~(size_t)15;
   size_t total = blob_off + blob_bytes; uint8_t* f = NULL;
@@ -940,9 +965,15 @@ void* nge_dec_seal(NgeDecoder* d, uint32_t flags, uint64_t field, uint64_t frame
     const size_t cap = d->blob_front + d->blob.cap; memcpy(f - 16, &d->blob_base, sizeof d->blob_base); memcpy(f - 8, &cap, sizeof cap);
   } else if (d->pool && !d->oom) {   /* records outgrew the reserve: a pooled copy (same bytes) */
     size_t cap = 0; uint8_t* b = pool_get(d->pool, 16u + total, &cap);
-    if (b) { f = b + 16; memcpy(b, &b, sizeof b); memcpy(b + 8, &cap, sizeof cap); if (d->blob.n) memcpy(f + blob_off, d->blob.p, d->blob.n); }
+    if (b) {
+      void* base = b;
+      f = b + 16;
+      memcpy(b, &base, sizeof base);
+      memcpy(b + 8, &cap, sizeof cap);
+      if (d->blob.n) memcpy(f + blob_off, d->blob.p, d->blob.n);
+    }
   } else f = d->oom ? NULL : (uint8_t*)malloc(total ? total : 1);   /* every byte is written below: no calloc zero pass */
-  if (!f) { d->st.list_errors++; if (bytes) *bytes = 0; goto reset; }
+  if (!f) { d->last_display_valid = 0; d->st.list_errors++; if (bytes) *bytes = 0; goto reset; }
   { NimbusGeFrameHeader h; memset(&h, 0, sizeof h);
     h.magic = NIMBUS_GE_FRAME_MAGIC; h.version = NIMBUS_GE_STREAM_VERSION; h.header_bytes = sizeof h; h.total_bytes = (uint32_t)total;
     h.record_bytes = (uint32_t)d->recs.n; h.blob_offset = (uint32_t)blob_off; h.blob_bytes = (uint32_t)blob_bytes; h.record_count = d->rec_count;
@@ -997,10 +1028,11 @@ void nge_dec_save_state(const NgeDecoder* d, NgeDecState* o) {
   o->now_ns = d->now_ns; o->bbox_visible = d->bbox_visible;
 }
 void nge_dec_load_state(NgeDecoder* d, const NgeDecState* o) {
+  nge_dec_invalidate_mem(d);
   memcpy(d->reg, o->reg, sizeof d->reg); memcpy(d->world, o->world, sizeof d->world); memcpy(d->view, o->view, sizeof d->view); memcpy(d->proj, o->proj, sizeof d->proj);
   memcpy(d->tex, o->tex, sizeof d->tex); memcpy(d->bone, o->bone, sizeof d->bone); memcpy(d->morph, o->morph, sizeof d->morph);
   d->offset_addr = o->offset_addr; d->vaddr = o->vaddr; d->iaddr = o->iaddr; d->wi = o->wi; d->vi = o->vi; d->pi = o->pi; d->ti = o->ti; d->bi = o->bi;
   memcpy(d->clut, o->clut, sizeof d->clut); d->clut_bytes = o->clut_bytes > 4096 ? 4096 : o->clut_bytes; d->clut_entries = o->clut_entries; d->clut_addr = o->clut_addr;
-  d->clut_psm_loaded = o->clut_psm; d->now_ns = o->now_ns; d->bbox_visible = o->bbox_visible; d->clut_hash_ok = 0; d->wr_epoch++;
+  d->clut_psm_loaded = o->clut_psm; d->now_ns = o->now_ns; d->bbox_visible = o->bbox_visible; d->clut_hash_ok = 0;
   d->state_dirty = 1; d->chg = NGE_STATE_CHANGED_REGS | NGE_STATE_CHANGED_MATRICES | NGE_STATE_CHANGED_BONES;
 }

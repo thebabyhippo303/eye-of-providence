@@ -62,7 +62,10 @@ unsigned eop_psp_producer_event(EopPspProducer* producer, NimbusGeEvent* event);
 /* Append the display record and return a complete NGEF packet for eop_submit.
  * The pointer belongs to the producer until the next successful finish, reset
  * or close. Failure returns NULL with *bytes = 0. A stalled list can continue
- * on a later display field. A command-budget yield must be resumed first. */
+ * on a later display field. A command-budget yield must be resumed first.
+ * For a command-free repeat of the same display, the packet retains its
+ * display record and sets NGE_FRAME_REPEAT. A host retaining the previous
+ * picture can reuse it. Reset the producer when starting a new session. */
 const void* eop_psp_producer_finish(EopPspProducer* producer, const EopPspDisplay* display, size_t* bytes);
 const char* eop_psp_producer_last_error(const EopPspProducer* producer);
 

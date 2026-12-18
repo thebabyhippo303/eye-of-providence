@@ -11,6 +11,19 @@ The C API has two stages. A producer converts graphics commands or changing vide
 
 The GameCube renderer also has a live [typed command client](examples/gx_session_host.c) that presents directly to a window.
 
+## Overlap frame rendering with host work
+
+[frame_queue.h](include/providence/frame_queue.h) is an optional, header-only POSIX adapter for C and C++ hosts using the offscreen API. Link the host with `-pthread`. The public library stays at API version 3. The queue can hold one immutable packet, which lets the host prepare the next frame while the worker submits and reads the current one.
+
+Initialize an `EopFrameQueue` at a stable address with `eop_queue_init(&queue, 1)`. Check its return value if you need to distinguish the worker from the synchronous fallback. Use `0` for the second argument to request synchronous mode. Both modes accept the same operations.
+
+1. Send the packet using `eop_queue_send(&queue, ctx, data, size, field, visible)`. Pass zero for `visible` when a picture is optional during startup. A busy queue refuses a second send.
+2. Keep the packet and context alive. Leave the packet unchanged and give the worker exclusive use of the context. Poll `eop_queue_receive(&queue, 0)` or wait with `eop_queue_receive(&queue, 1)`. A null result means no completed packet is available. An error is in the returned result's `error` array, since the renderer's last error is thread-local.
+3. Release the input packet after receipt. For an accepted result with `valid` set, use `width`, `height` and `pixels` before the next send, or call `eop_queue_swap_pixels` to keep the picture for display. The swap exchanges a caller-owned allocation for the completed one. Begin with a null pointer and zero capacity. Free the final front buffer yourself.
+4. Call `eop_queue_destroy` before closing the context. This waits for pending work and releases queue-owned storage. The input packet always remains the host's responsibility.
+
+[The public host test](tests/public_host.cpp) compares both modes to direct rendering on all four consoles. It checks refusal, the previous picture after an error and shutdown with an outstanding frame.
+
 ## Try the installed clients
 
 Run these commands from the root of the unpacked Linux package. The first three producers verify pixels and write one reusable example packet each. Replay writes a PNG from each packet. The included GameCube packet is ready to render.
@@ -63,6 +76,10 @@ The example issues a texture upload once, draws it in a different location on th
 The producer copies an `EopPspMemory` callback table. The host owns the mapped guest memory. Addresses are 28-bit byte addresses. A callback must transfer the entire range and return 1 on success or 0 on a fault. Supply the write callback for GE transfers. Writes take effect during list execution.
 
 Start each list with `eop_psp_producer_list`. A stall stops before the next command at that address. Advance the stall or clear it with `eop_psp_producer_resume`. A yield returns control after the command budget. On a pause, drain the SIGNAL or FINISH events, handle the callback in the host, then resume. A completed list leaves its register state in the producer. Supply a display address, stride, pixel format, field and sequence to `eop_psp_producer_finish`.
+
+When a field contains no new GE commands and repeats the same display address, stride and format, the PSP producer sets `NGE_FRAME_REPEAT`. The display record and current field number are still available. Hosts that retain their previously presented picture may reuse it on those fields. Change the display address, stride or format and the producer will request a fresh presentation. The first display after a reset also requests a fresh presentation. If you use the in-tree decoder directly, enable `NgeOptions.repeat_display` and call `nge_dec_invalidate_mem` when replacing the consumer or restoring memory.
+
+The PSP offscreen reader reuses a per-context staging buffer after a successful unmap. `eop_read_rgba8` writes opaque pixels directly into the supplied destination, which can be unaligned. Keep a buffer sized to the returned dimensions across calls. The renderer's internal GE target reads still preserve alpha.
 
 ## GBA
 
