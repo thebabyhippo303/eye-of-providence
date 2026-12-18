@@ -80,6 +80,10 @@ void attenuate(std::string& out, const LightChanKey& ch, int i) {
 void emit_light(std::string& out, const LightChanKey& ch, int i, bool alpha, bool cel_bands = false) {
   out += "        {\n";
   attenuate(out, ch, i);
+  // A light with all-zero terms (an unused light left in the mask: Super Mario Sunshine's file-select blocks) divides
+  // 0 by 0. The hardware's lighting unit gives no light there; a NaN would wreck the integer accumulator (black).
+  // NaN becomes 0, and an infinite term stays finite so that times a zero colour it is still 0.
+  in_light(out, "attn = select(clamp(attn, -1.0e6, 1.0e6), 0.0, (bitcast<u32>(attn) & 0x7fffffffu) > 0x7f800000u)");
   // The diffuse factor between attn and the light colour: the signed or the clamped N . L, or none.
   std::string factor;
   if (ch.diffusefunc == static_cast<std::uint8_t>(DiffuseFunc::Sign))
