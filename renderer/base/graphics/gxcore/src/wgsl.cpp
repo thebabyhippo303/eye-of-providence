@@ -145,8 +145,7 @@ void declare_pixel_uniforms(std::string& out, const ShaderKey& key) {
     member(out, m, "vec4i");
   member(out, "fogf", "vec4f");
   member(out, "fogrange", "array<vec4f, 3>");
-  // texdims: the indirect stages, the z slope, and every textured stage (gx_tc_scaled reads the coordinate scales)
-  if (indirect || zslope || (key.textured != 0u && key.num_tex_gens > 0u)) {
+  if (indirect || zslope) {
     member(out, "indtexscale", "array<vec4i, 2>");
     member(out, "indtexmtx", "array<vec4i, 6>");
     member(out, "texdims", "array<vec4f, 8>");

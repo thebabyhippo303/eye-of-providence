@@ -362,11 +362,6 @@ void emit_stage(std::string& out, const ShaderKey& key, std::uint32_t stage, boo
     } else {
       const std::string uv = "in.uv" + num(coord);
       at = texgen_st(key, coord, uv, options, false);
-      // texel units are the coordinate's scale (SU_SSIZE / SU_TSIZE), which is the map's size unless the game set it by
-      // hand: a 16x16 screen-door mask over a projected 640x448 coordinate repeats every 16 pixels (Harvest Moon: A
-      // Wonderful Life's see-through fade)
-      at = "gx_tc_scaled(" + at + ", psc.texdims[" + num(coord) + "], psc.texdims[" +
-           num(options.indirect_texdims_by_unit ? unit : map) + "].xy)";
       if (can_tag_uv(key, coord))
         at = "gx_sample_at(" + at + ", vec2f(textureDimensions(tex" + num(unit) + ", 0)), " + uv + ".z, " + num(unit) + "u)";
     }
@@ -546,12 +541,6 @@ fn gx_integer_at(fixed: vec2i, dims: vec2f, unit: u32, actual: vec2u) -> vec2f {
   let local = vec2u(select(rem, rem + span, negative));
   let texel = (local * actual) / vec2u(span);
   return vec2f(whole) + (vec2f(texel) + vec2f(0.5)) / vec2f(actual);
-}
-)");
-  if (key.textured != 0u && key.num_tex_gens > 0u && !ind) emit(out, R"(
-fn gx_tc_scaled(st: vec2f, coord: vec4f, size: vec2f) -> vec2f {
-  if (coord.z > 1.0 && coord.w > 1.0 && size.x >= 1.0 && size.y >= 1.0) { return st * (coord.zw / size); }
-  return st;
 }
 )");
   if (tagged && !ind) emit(out, R"(
