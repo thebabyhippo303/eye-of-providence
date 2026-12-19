@@ -888,6 +888,19 @@ const TextureHandle* lookup_xfb_texture(uint32_t physical_address) noexcept {
   rgba.resize(size_t(width) * height * 4u);
   const auto* const yuyv = static_cast<const uint8_t*>(data);
   const bool decoded = ngx::yuyv_decode_rgba8(yuyv, width, height, stride, rgba.data());
+  // A pixel pair of four zero bytes is memory nothing has written yet, not a picture (it would decode to solid green):
+  // here display copies are not written to RAM, so a movie player that has drawn only the top rows of its first frame
+  // over a copy (Power Rangers: Dino Thunder's Bink) leaves zeros below, where the console would show the copy's
+  // black. Shown black.
+  if (decoded)
+    for (uint32_t y = 0; y < height; ++y)
+      for (uint32_t x = 0; x + 1u < width; x += 2u) {
+        const uint8_t* q = yuyv + size_t(y) * stride + size_t(x) * 2u;
+        if ((q[0] | q[1] | q[2] | q[3]) != 0u) continue;
+        uint8_t* o = rgba.data() + (size_t(y) * width + x) * 4u;
+        o[0] = o[1] = o[2] = 0u; o[3] = 255u;
+        o[4] = o[5] = o[6] = 0u; o[7] = 255u;
+      }
   if (static int tz = NIMBUS_DEVENV("AURORA_TRACE_XFB") ? 60 : 0; tz > 0 && tz--) {
     uint32_t zero = 0, first_row = height, last_row = 0;
     for (uint32_t y = 0; y < height; ++y) {
