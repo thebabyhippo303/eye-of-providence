@@ -92,6 +92,19 @@ For a separate installation, add `--prefix /path/to/deps` and pass `-DEOP_DEPEND
 
 For a damaged download choose a fresh `--cache`. For a changed source lock use a new prefix, workspace and CMake build directory. Investigate any checksum mismatch before changing a pin. The [dependency guide](DEPENDENCIES.md) identifies the sources and patches.
 
+## Windows x64
+
+The Windows renderer is cross-built on Linux with [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) and packed as `eye-of-providence-VERSION-windows-x86_64.zip`:
+
+```sh
+python3 -IB tools/bootstrap.py
+EOP_JOBS=8 sh tools/build-windows.sh path/to/dawn-nimbus2-windows-amd64 build-windows dist
+```
+
+The script downloads and checks the pinned LLVM-MinGW release and the renderer's Windows-only dependencies (zlib-ng, libpng, FreeType, zstd: on Linux the system provides them), builds dav1d for Windows from the pinned source with Meson, configures with `platform/windows/llvm-mingw-x86_64.cmake`, builds `libsagas_live_graphics.dll` and packs it with every DLL it loads that is not part of Windows. It stops if a DLL in the package needs one that is neither in the package nor part of Windows. It needs `curl`, `tar`, `zip`, `cmake`, `ninja`, `meson` and `nasm`.
+
+Dawn for Windows is built with MSVC by the Dawn fork's own release recipe from the same patched source the Linux bootstrap builds (`dependencies.lock.json`, `patches/`). Each Windows release carries that install tree as `dawn-nimbus2-windows-amd64.zip`; unpack it and give its folder to the script. The renderer uses Vulkan on Windows, as on Linux.
+
 ## Tests and packaging
 
 Default CTest covers console dispatch with empty and unknown IDs, command decoding, shaders, input, UI and asset mapping. To include hardware checks, run the following commands.

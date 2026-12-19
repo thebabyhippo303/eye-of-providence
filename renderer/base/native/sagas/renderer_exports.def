@@ -3,6 +3,7 @@ EXPORTS
   nimbus_gx_api
   sagas_gx_audio_push
   sagas_gx_audio_queued_ms
+  sagas_gx_efb_peek_z
   sagas_gx_graphics_attach_ram
   sagas_gx_graphics_close
   sagas_gx_graphics_closed

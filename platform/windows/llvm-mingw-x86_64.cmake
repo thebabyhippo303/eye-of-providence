@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Cross-building for Windows x64 on Linux with LLVM-MinGW (tools/build-windows.sh). LLVM_MINGW: its folder.
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(LLVM_MINGW "$ENV{LLVM_MINGW}")
+if(NOT LLVM_MINGW)
+  message(FATAL_ERROR "Set LLVM_MINGW to the LLVM-MinGW folder (tools/build-windows.sh does)")
+endif()
+set(CMAKE_C_COMPILER ${LLVM_MINGW}/bin/x86_64-w64-mingw32-clang)
+set(CMAKE_CXX_COMPILER ${LLVM_MINGW}/bin/x86_64-w64-mingw32-clang++)
+set(CMAKE_RC_COMPILER ${LLVM_MINGW}/bin/x86_64-w64-mingw32-windres)
+set(CMAKE_FIND_ROOT_PATH ${LLVM_MINGW}/x86_64-w64-mingw32)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+# pkg-config sees only the Windows sysroot, never the build machine's libraries
+set(ENV{PKG_CONFIG_LIBDIR} "${LLVM_MINGW}/x86_64-w64-mingw32/lib/pkgconfig")
+set(ENV{PKG_CONFIG_PATH} "")
+set(ENV{PKG_CONFIG_SYSROOT_DIR} "${LLVM_MINGW}/x86_64-w64-mingw32")
