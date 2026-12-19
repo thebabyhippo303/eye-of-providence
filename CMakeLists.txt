@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.25)
-project(EyeOfProvidence VERSION 0.1.5 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
+project(EyeOfProvidence VERSION 0.1.6 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
 include(CTest)
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 set(EOP_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH "Directory containing renderer/ and dav1d/")
