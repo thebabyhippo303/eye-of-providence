@@ -111,6 +111,16 @@ TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mi
   return handle;
 }
 
+TextureHandle new_rgba8_texture_now(uint32_t width, uint32_t height, ArrayRef<uint8_t> rgba, const char* label) noexcept {
+  if (width == 0u || height == 0u || rgba.size() < size_t(width) * height * 4u) return {};
+  auto handle = new_dynamic_texture_2d(width, height, 1, GX_TF_RGBA8_PC, label);
+  const wgpu::TexelCopyTextureInfo dst{.texture = handle->texture, .mipLevel = 0};
+  const wgpu::TexelCopyBufferLayout layout{.bytesPerRow = width * 4u, .rowsPerImage = height};
+  const wgpu::Extent3D size{.width = width, .height = height, .depthOrArrayLayers = 1};
+  g_queue.WriteTexture(&dst, rgba.data(), size_t(width) * height * 4u, &layout, &size);
+  return handle;
+}
+
 TextureHandle new_dynamic_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 gxFormat,
                                      const char* label) noexcept {
   ZoneScopedS(3);

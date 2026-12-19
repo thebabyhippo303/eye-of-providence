@@ -798,20 +798,53 @@ uint32_t g_lastXfbLines = 0;
 std::atomic<unsigned long long> g_dstAlphaFallbacks{0};
 unsigned long long dst_alpha_fallbacks() noexcept { return g_dstAlphaFallbacks.load(std::memory_order_relaxed); }
 
+// The XFB extent the RAM presenter reads at an address: the VI frame-buffer width, the newest display copy's row
+// count and stride (else the VI height and two bytes a pixel). False when the size cannot be a YUYV picture.
+static bool xfb_ram_extent(uint32_t& width, uint32_t& height, uint32_t& stride) noexcept {
+  const Vec2<uint32_t> vi_size = vi::configured_fb_size();  // the XFB size
+  width = vi_size.x;
+  height = g_lastXfbLines != 0u ? g_lastXfbLines : vi_size.y;
+  if (width < 2u || (width & 1u) != 0u || height == 0u || width > 720u || height > 1024u) return false;
+  stride = std::max(width * 2u, g_lastXfbStride);
+  stride = (stride + 1u) & ~1u;
+  return true;
+}
+// A display copy's RAM identity: the hash of the XFB bytes in guest RAM when the copy was made (copies are not
+// written to RAM unless xfb_copy_to_ram is on). Changed bytes there afterwards mean the CPU wrote a picture of its
+// own into the XFB (a movie player decoding straight to the frame buffer, as Power Rangers: Dino Thunder's Bink
+// player does): on the console that picture is what VI scans out, so it replaces the GPU copy.
+absl::flat_hash_map<uint32_t, uint64_t> g_xfbCopyRamHash;
+static uint64_t xfb_ram_hash(uint32_t physical_address) noexcept {
+  uint32_t width = 0, height = 0, stride = 0;
+  if (!xfb_ram_extent(width, height, stride)) return 0;
+  const void* data = nullptr;
+  uint32_t available = 0;
+  if (!guest_ram(physical_address, stride * height, &data, &available) || data == nullptr) return 0;
+  return XXH3_64bits(data, std::min(stride * height, available));
+}
+std::atomic<unsigned long long> g_xfbCpuPictures{0};
+
 const TextureHandle* lookup_xfb_texture(uint32_t physical_address) noexcept {
   if (physical_address == 0u) return nullptr;
-  // a display copy made on the GPU to this address
+  // a display copy made on the GPU to this address, unless the CPU has written a picture there since
   if (const auto it = g_efbCopyTextures.find(physical_address); it != g_efbCopyTextures.end() && it->second) {
-    if (g_copyStatsOn) copy_stat_use(physical_address, true);
-    return &it->second;
+    const auto id = gfx::xfb_copy_to_ram() ? g_xfbCopyRamHash.end() : g_xfbCopyRamHash.find(physical_address);
+    if (static int tr = NIMBUS_DEVENV("AURORA_TRACE_XFB") ? 400 : 0; tr > 0 && tr--)
+      Log.info("[xfb] lookup {:08x} to_ram={} have={} copy_hash={:016x} ram_hash={:016x}", physical_address, gfx::xfb_copy_to_ram(),
+               id != g_xfbCopyRamHash.end(), id != g_xfbCopyRamHash.end() ? id->second : 0ull, xfb_ram_hash(physical_address));
+    if (id == g_xfbCopyRamHash.end() || id->second == 0u || xfb_ram_hash(physical_address) == id->second) {
+      if (g_copyStatsOn) copy_stat_use(physical_address, true);
+      return &it->second;
+    }
+    const auto n = ++g_xfbCpuPictures;
+    if (n <= 4u || n % 1024u == 0u)
+      Log.info("XFB at {:08x}: the CPU wrote a picture over the display copy: showing guest RAM ({} so far)", physical_address, n);
+    g_xfbCopyRamHash.erase(id);
+    g_efbCopyTextures.erase(it);
   }
   // No GPU copy: convert the 4:2:2 YUYV picture in guest RAM, at the VI frame-buffer size.
-  const Vec2<uint32_t> vi_size = vi::configured_fb_size();  // the XFB size
-  const uint32_t width = vi_size.x;
-  const uint32_t height = g_lastXfbLines != 0u ? g_lastXfbLines : vi_size.y;
-  if (width < 2u || (width & 1u) != 0u || height == 0u || width > 720u || height > 1024u) return nullptr;
-  uint32_t stride = std::max(width * 2u, g_lastXfbStride);
-  stride = (stride + 1u) & ~1u;
+  uint32_t width = 0, height = 0, stride = 0;
+  if (!xfb_ram_extent(width, height, stride)) return nullptr;
   const uint32_t need = stride * height;
   const void* data = nullptr;
   uint32_t available = 0;
@@ -825,10 +858,16 @@ const TextureHandle* lookup_xfb_texture(uint32_t physical_address) noexcept {
   static std::vector<uint8_t> rgba;
   rgba.resize(size_t(width) * height * 4u);
   const auto* const yuyv = static_cast<const uint8_t*>(data);
-  if (!ngx::yuyv_decode_rgba8(yuyv, width, height, stride, rgba.data()))
-    return nullptr;
+  const bool decoded = ngx::yuyv_decode_rgba8(yuyv, width, height, stride, rgba.data());
+  if (static int tr = NIMBUS_DEVENV("AURORA_TRACE_XFB") ? 60 : 0; tr > 0 && tr--)
+    Log.info("[xfb] RAM {:08x} {}x{} stride {} decoded={} mid {:02x}{:02x}{:02x}{:02x}", physical_address, width, height, stride, decoded,
+             rgba[(size_t(height / 2) * width + width / 2) * 4], rgba[(size_t(height / 2) * width + width / 2) * 4 + 1],
+             rgba[(size_t(height / 2) * width + width / 2) * 4 + 2], rgba[(size_t(height / 2) * width + width / 2) * 4 + 3]);
+  if (!decoded) return nullptr;
   const ArrayRef<uint8_t> pixels{rgba.data(), rgba.size()};
-  TextureHandle handle = new_static_texture_2d(width, height, 1, GX_TF_RGBA8_PC, pixels, false, "GXCore XFB from RAM");
+  // Written now: this frame's present samples it (a queued upload would land a frame late, and with a game that
+  // rewrites its XFBs every frame every picture would be shown before its upload: black).
+  TextureHandle handle = new_rgba8_texture_now(width, height, pixels, "GXCore XFB from RAM");
   if (!handle) return nullptr;
   rec = RamXfb{std::move(handle), hash, width, height, stride};
   return &rec.handle;
@@ -1157,6 +1196,7 @@ void drop_cached_textures() {
   g_efbCopyInfo = {};
   g_efbCopyPool = {};
   g_xfbRamTextures = {};
+  g_xfbCopyRamHash = {};
   g_textureCacheClock = 0;
   g_textureCacheStats.resident_bytes = g_textureCacheStats.entries = 0;
 }
@@ -3772,7 +3812,7 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
     if (it != g_efbCopyTextures.end()) {
       it->second = handle;
     } else {
-      if (g_efbCopyTextures.size() >= 1024) { g_efbCopyTextures.clear(); g_efbCopyInfo.clear(); }  // bounded: copies to ever new addresses
+      if (g_efbCopyTextures.size() >= 1024) { g_efbCopyTextures.clear(); g_efbCopyInfo.clear(); g_xfbCopyRamHash.clear(); }  // bounded: copies to ever new addresses
       g_efbCopyTextures.emplace(cmd.dest_address, handle);
     }
   }
@@ -3782,7 +3822,10 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
       const void* dest = nullptr; uint32_t available = 0; uint64_t h = 0;
       if (need != 0u && guest_ram(cmd.dest_address, need, &dest, &available) && dest != nullptr && available != 0u) h = XXH3_64bits(dest, std::min(need, available));
       g_efbCopyInfo.insert_or_assign(cmd.dest_address, EfbCopyInfo{gw, gh, static_cast<uint32_t>(fmt), need, h});
-    } else g_efbCopyInfo.erase(cmd.dest_address);
+    } else {
+      g_efbCopyInfo.erase(cmd.dest_address);
+      if (!gfx::xfb_copy_to_ram()) g_xfbCopyRamHash.insert_or_assign(cmd.dest_address, xfb_ram_hash(cmd.dest_address));
+    }
   if (g_copyStatsOn) {
     CopyStat& st = g_copyStats[cmd.dest_address];
     if (st.copies > 0 && !st.used) ++st.dead;

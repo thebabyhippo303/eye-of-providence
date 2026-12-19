@@ -57,6 +57,9 @@ struct TextureRef {
 
 TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 gxFormat,
                                     ArrayRef<uint8_t> data, bool tlut, const char* label) noexcept;
+// An RGBA8 (GX_TF_RGBA8_PC) picture written to its new texture on the queue at once, not with the next frame's
+// uploads: for a picture made after this frame's finish() and sampled by this frame's present (an XFB the CPU wrote).
+TextureHandle new_rgba8_texture_now(uint32_t width, uint32_t height, ArrayRef<uint8_t> rgba, const char* label) noexcept;
 TextureHandle new_dynamic_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 gxFormat,
                                      const char* label) noexcept;
 TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept;

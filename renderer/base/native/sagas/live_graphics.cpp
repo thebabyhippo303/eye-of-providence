@@ -1837,7 +1837,13 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
  void wake_all_queues(){gpu_ring.not_empty.notify();gpu_ring.not_full.notify();drained_ev.notify();dec_ring.not_empty.notify();dec_ring.not_full.notify();decode_idle_ev.notify();}
  std::thread gpu;std::unique_ptr<s::NativeDrawQueue> planner;
  std::atomic<std::uint64_t> draws=0,frames=0,copies=0,bytes=0;unsigned diagnostic_draws=0,diagnostic_presents=0;std::uint32_t last_copy=0;
+ // Guest RAM by physical address for the renderer's XFB paths (a CPU-written XFB shown from RAM; a display copy
+ // written back to RAM): this session's RAM, read at the time of the call (attach_ram may set it after the open).
+ static bool guest_ram_at(void* user,std::uint32_t physical,std::uint32_t size,const void** data,std::uint32_t* available){
+  const auto* l=static_cast<const Live*>(user);const std::uint32_t p=physical&0x1fffffffu;
+  if(!l->ram||size==0u||p>=l->ram_size)return false;*data=l->ram+p;*available=l->ram_size-p;return true;}
  explicit Live(const std::uint8_t* r,std::uint32_t n,const char* dir,const char* api):ram(r),ram_size(n),output(dir),backend(api),frontend(make_resolver()) {
+  aurora::gfx::gxcore::set_guest_ram(&Live::guest_ram_at,this);
   // Loading-screen startup creates this object before RAM/boot. Keep added cel
   // off until the disc header is ready; direct-stream attachment resolves it
   // before the first game draw, independently of environment title labels.
@@ -3561,6 +3567,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
    if(dl_depth>0){dl_fail_pending=true;dl_fail_op=frontend.last_error_opcode();dl_fail_why=frontend.last_error();return false;}  // a list the game is rewriting: dropped by its caller
    std::fprintf(stderr,"SAGAS GX frontend: %s opcode=%u\n",frontend.last_error()?frontend.last_error():"sink rejection",frontend.last_error_opcode());fail_at(319);wake_all_queues();return false;}return !failed;}
  ~Live(){
+  aurora::gfx::gxcore::set_guest_ram(nullptr,nullptr);
   // 2.2 MENU: the host is closing. The render loop decides within a second whether a session-end notice is due; if so the close waits here for OK, the
   // window closing (AURORA_EXIT) or a render failure. Android ending the app (onDestroy, killProcess) or the system killing :game ends it as before.
   {std::unique_lock l(end_m);end_phase=1;end_cv.notify_all();end_cv.wait_for(l,std::chrono::seconds(1),[&]{return end_phase!=1||failed.load();});
