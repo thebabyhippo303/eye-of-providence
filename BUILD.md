@@ -105,6 +105,25 @@ The script downloads and checks the pinned LLVM-MinGW release and the renderer's
 
 Dawn for Windows is built with MSVC by the Dawn fork's own release recipe from the same patched source the Linux bootstrap builds (`dependencies.lock.json`, `patches/`). Each Windows release carries that install tree as `dawn-nimbus2-windows-amd64.zip`; unpack it and give its folder to the script. The renderer uses Vulkan on Windows, as on Linux.
 
+## Android arm64
+
+The Android renderer is built on Linux with the Android NDK and packed as `eye-of-providence-VERSION-android-arm64.zip`:
+
+```sh
+python3 -IB tools/bootstrap.py
+EOP_JOBS=8 sh tools/build-android.sh path/to/dawn-nimbus2-android-aarch64 build-android dist
+```
+
+The script downloads and checks the pinned NDK r29 (or uses `ANDROID_NDK`) and the renderer's dependencies the NDK does not provide (libpng, FreeType, zstd: zlib comes with the NDK), builds dav1d for Android from the pinned source with Meson, configures for arm64-v8a and Android 11 (API 30) with the NDK's toolchain file and pkg-config switched off, and builds the renderer with SDL3 as a shared library. The package holds `lib/arm64-v8a/` (the renderer, `libSDL3.so` and the NDK's `libc++_shared.so`) and `java/`, SDL's Java side for that `libSDL3.so`, which an app compiles in. The script stops if a library in the package needs one that is neither in the package nor part of Android. It needs `curl`, `tar`, `unzip`, `zip`, `cmake`, `ninja` and `meson`.
+
+Dawn for Android is built by `tools/build-dawn-android.py` from exactly the source the Linux bootstrap builds: the bootstrap prepares it (the archives of `dependencies.lock.json`, checked, with the patches of `patches/dawn/`), and the tool configures it as the Dawn fork's release recipe configures Android, builds it with NDK r29 and checks that the tree names no path of the machine that built it:
+
+```sh
+python3 -IB tools/build-dawn-android.py dawn-nimbus2-android-aarch64 --ndk path/to/android-ndk-r29 --jobs 8
+```
+
+Each Android release also carries that install tree as `dawn-nimbus2-android-aarch64.zip`; unpack it and give its folder to `tools/build-android.sh`. The renderer uses Vulkan on Android.
+
 ## Tests and packaging
 
 Default CTest covers console dispatch with empty and unknown IDs, command decoding, shaders, input, UI and asset mapping. To include hardware checks, run the following commands.
