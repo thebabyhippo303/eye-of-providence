@@ -753,7 +753,25 @@ absl::flat_hash_map<uint32_t, TextureHandle> g_efbCopyTextures;
 // from guest RAM instead of sampling the stale copy (B-124, 2026-10-31): the copy's guest size and format, and a hash
 // of the RAM under it at copy time (a GPU copy never writes guest RAM, so RAM that changed means the CPU loaded
 // something else there).
-struct EfbCopyInfo { uint32_t width, height, format, bytes; uint64_t ram_hash; };
+struct EfbCopyInfo { uint32_t width, height, format, bytes; uint64_t ram_hash; uint32_t stride = 0; };
+// A texture copy sampled through a larger texture descriptor with the copy's own row pitch: on the console the
+// copy's texels sit at the top-left of that texture (the rest is whatever RAM holds). Seen at bind time, applied
+// from the next copy to that address on (placed_copy_size). Budokai 1 and 2 sample their 320x112 shadow map as a
+// 640x224 texture; stretched over it, every shadow came out twice as large and twice as far from the origin.
+struct PlacedCopy { uint32_t width, height; };
+absl::flat_hash_map<uint32_t, PlacedCopy> g_placedCopies;
+// Bytes per row of tiles of a GX texture `width` texels wide (4-bit formats: 8x8 tiles of 32 bytes; RGBA8: 4x4
+// tiles of 64; every other format: 32-byte tiles four rows high).
+static uint32_t gx_tile_row_bytes(uint32_t width, uint32_t format) {
+  const bool four_bit = format == GX_TF_I4 || format == GX_TF_C4 || format == GX_TF_CMPR || format == GX_CTF_R4 ||
+                        format == GX_CTF_Z4;
+  const uint32_t tile_w = format == GX_TF_RGBA8 ? 4u : four_bit ? 8u : (format == GX_TF_I8 || format == GX_TF_IA4 ||
+                          format == GX_TF_C8 || format == GX_CTF_RA4 || format == GX_CTF_A8 || format == GX_CTF_R8 ||
+                          format == GX_CTF_G8 || format == GX_CTF_B8 || format == GX_TF_Z8 || format == GX_CTF_Z8M ||
+                          format == GX_CTF_Z8L) ? 8u : 4u;
+  const uint32_t tile_bytes = format == GX_TF_RGBA8 || format == GX_TF_Z24X8 ? 64u : 32u;
+  return (width + tile_w - 1u) / tile_w * tile_bytes;
+}
 absl::flat_hash_map<uint32_t, EfbCopyInfo> g_efbCopyInfo;
 uint64_t g_efbCopyStale = 0;
 uint64_t g_displayCopies = 0;  // display (XFB) copies so far: the picture number the frame dump / digest uses
@@ -1250,6 +1268,7 @@ void drop_cached_textures() {
   g_textureSlots = {};
   g_efbCopyTextures = {};
   g_efbCopyInfo = {};
+  g_placedCopies = {};
   g_efbCopyPool = {};
   g_xfbRamTextures = {};
   g_xfbCopyRamHash = {};
@@ -3823,6 +3842,24 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
       dstHeight = std::max<uint32_t>(1u, static_cast<uint32_t>(std::ceil(dstHeight * f)));
     }
   }
+  // A placed copy (g_placedCopies): the texture takes the descriptor's size; the EFB rectangle it maps onto grows
+  // by the same factors, so the copy lands on its own texels at the top-left and the rest reads past the copied
+  // rectangle (clamped at the EFB's edge).
+  gfx::ClipRect placedRect = srcRect;
+  bool placed = false;
+  if (!is_xfb) {
+    const uint32_t cw = std::max(1u, cmd.width >> scaleShift), ch = std::max(1u, cmd.height >> scaleShift);
+    if (const auto pc = g_placedCopies.find(cmd.dest_address); pc != g_placedCopies.end() &&
+        pc->second.width >= cw && pc->second.height >= ch && (pc->second.width > cw || pc->second.height > ch) &&
+        gx_tile_row_bytes(pc->second.width, static_cast<uint32_t>(fmt)) == cmd.dest_stride_bytes) {
+      const double fx = double(pc->second.width) / cw, fy = double(pc->second.height) / ch;
+      dstWidth = std::max<uint32_t>(1u, uint32_t(std::lround(dstWidth * fx)));
+      dstHeight = std::max<uint32_t>(1u, uint32_t(std::lround(dstHeight * fy)));
+      placedRect.width = static_cast<int32_t>(std::lround(srcRect.width * fx));
+      placedRect.height = static_cast<int32_t>(std::lround(srcRect.height * fy));
+      placed = true;
+    }
+  }
   if (lfx::any()) {
     lfx::prepare_shadow(cmd,is_xfb,srcRect);
     lfx::on_copy(cmd, is_xfb, dstWidth, dstHeight);
@@ -3877,7 +3914,7 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
       const uint32_t need = cmd.byte_size != 0u ? cmd.byte_size : gx_base_level_bytes(gw, gh, static_cast<uint32_t>(fmt));
       const void* dest = nullptr; uint32_t available = 0; uint64_t h = 0;
       if (need != 0u && guest_ram(cmd.dest_address, need, &dest, &available) && dest != nullptr && available != 0u) h = XXH3_64bits(dest, std::min(need, available));
-      g_efbCopyInfo.insert_or_assign(cmd.dest_address, EfbCopyInfo{gw, gh, static_cast<uint32_t>(fmt), need, h});
+      g_efbCopyInfo.insert_or_assign(cmd.dest_address, EfbCopyInfo{gw, gh, static_cast<uint32_t>(fmt), need, h, cmd.dest_stride_bytes});
     } else {
       g_efbCopyInfo.erase(cmd.dest_address);
       if (!gfx::xfb_copy_to_ram()) {
@@ -3934,7 +3971,8 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
   if (plane_capture::capturing() || xfb_to_ram) keep_readback_on(true);
   // Resolve the EFB into the copy texture (converted for its format, filtered), then clear the EFB if asked.
   set_copy_filter(filter);
-  resolve_pass(handle, srcRect, clear_color, clear_alpha, clear_depth, copyClearRgba, clearDepth, fmt);
+  resolve_pass(handle, srcRect, clear_color, clear_alpha, clear_depth, copyClearRgba, clearDepth, fmt,
+               placed ? &placedRect : nullptr);
   // Copy-to-RAM of a display copy (exact XFB bytes for a game that reads them): the newest EFB read-back, encoded to
   // 4:2:2 YUYV into guest RAM. Without a read-back yet nothing is written (the GPU copy is still presented).
   // YUYV packs pixel pairs, so the width must be even (and at least one pair).
@@ -4182,6 +4220,10 @@ bool record_plan_draw(const core::DrawPlan& plan) {
           if(info!=lfx::g_copies.end() && sharp!=lfx::g_shadow_images.end() && sharp->second.picture==info->second.picture && lfx::is_receiver(plan,info->second))
             return sharp->second.texture;
         }
+        if ((width > inf->second.width || height > inf->second.height) && width >= inf->second.width &&
+            height >= inf->second.height && inf->second.stride != 0u &&
+            gx_tile_row_bytes(width, static_cast<uint32_t>(format)) == inf->second.stride)
+          g_placedCopies.insert_or_assign(address, PlacedCopy{width, height});
         return copy->second;
       }
     }

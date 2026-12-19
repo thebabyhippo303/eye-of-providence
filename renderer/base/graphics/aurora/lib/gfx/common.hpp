@@ -284,8 +284,11 @@ struct EfbCopyFilterParams final {
   float gamma_rcp{1.0f};
   std::uint32_t filter_row[3]{};
 };
+// sampleRect (optional): the EFB rectangle the destination texture maps onto, when it differs from the copied
+// rectangle `rect` (a placed copy, gxcore_draw.cpp); the EFB clear after the copy always takes `rect`.
 void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
-                  Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat = GX_TF_RGBA8);
+                  Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat = GX_TF_RGBA8,
+                  const ClipRect* sampleRect = nullptr);
 // The current EFB pass's next resolve_pass applies the EFB copy filter `filter` (GX copies, gxcore_draw.cpp; an
 // inactive filter leaves the copy unfiltered).
 void set_copy_filter(const EfbCopyFilterParams& filter);

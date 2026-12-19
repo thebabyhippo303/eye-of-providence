@@ -884,27 +884,29 @@ void set_copy_filter(const EfbCopyFilterParams& filter) {
 }
 
 void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
-                  Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat) {
+                  Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
+                  const ClipRect* sampleRect) {
+  const ClipRect sampled = sampleRect ? *sampleRect : rect;
   // Resolve current render pass
   auto& prevPass = current_render_passes()[g_currentRenderPass];
   take_plane_capture(prevPass, true);
   prevPass.resolveTarget = std::move(texture);
-  prevPass.resolveRect = rect;
+  prevPass.resolveRect = sampled;
   prevPass.resolveFormat = resolveFormat;
   // Push UV transform uniform for tex_copy_conv (crop region in UV space)
   const auto srcW = static_cast<float>(prevPass.targetSize.width);
   const auto srcH = static_cast<float>(prevPass.targetSize.height);
   const std::array uvTransform{
-      static_cast<float>(rect.x) / srcW,
-      static_cast<float>(rect.y) / srcH,
-      static_cast<float>(rect.width) / srcW,
-      static_cast<float>(rect.height) / srcH,
+      static_cast<float>(sampled.x) / srcW,
+      static_cast<float>(sampled.y) / srcH,
+      static_cast<float>(sampled.width) / srcW,
+      static_cast<float>(sampled.height) / srcH,
   };
   prevPass.resolveUniformRange = push_uniform(uvTransform);
   // A filtered copy also needs its coefficient block.
   const auto& efbSize = prevPass.targetSize;
   if (prevPass.copyFilter.params.active)
-    prevPass.copyFilter.uniforms = tex_copy_conv::stage_copy_filter(prevPass.copyFilter.params, efbSize, rect);
+    prevPass.copyFilter.uniforms = tex_copy_conv::stage_copy_filter(prevPass.copyFilter.params, efbSize, sampled);
   auto& recording = current_frame_packet();
   enqueue_pass(recording, g_recordingFrameSlot, g_currentRenderPass);
 
