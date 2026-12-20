@@ -686,7 +686,10 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
 #if defined(__ANDROID__)
  int touch_map_rev=-1;
  void apply_touch_map(){touch_map_rev=menu.input_rev;touch.reset_send();const auto sys=menu.input_system();
-  for(int i=2;i<s::AndroidTouch::kSlots;i++){const auto it=menu.settings.values.find("touchmap:"+std::to_string(i));if(it==menu.settings.values.end())continue;if(const auto* t=s::input::touch_target_named(sys,it->second.c_str()))touch.map_send(i,t->send,t->label);}}
+  const s::input::TouchBindings bindings(sys, menu.game_id_text());
+  for(int i=2;i<s::AndroidTouch::kSlots;i++)
+   if(const auto* t=bindings.get(menu.settings.values, i))touch.map_send(i,t->send,t->label);
+ }
 #endif
  // Keyboard bindings and controller choices saved by the menu.
  void apply_saved_input(){
@@ -779,9 +782,9 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   if(menu_open!=touch_was_open){touch_was_open=menu_open;touch.clear();} // a held button must not resurrect after the menu
   if(menu.edit_touch_request){menu.edit_touch_request=false;touch.begin_edit();}
   if(menu.reset_touch_request){menu.reset_touch_request=false;touch.apply_defaults();menu.settings.values.erase(touch_layout_key);menu.settings.values.erase("android_touch_face_lock");menu.settings.values.erase("android_touch_face_spacing");menu.settings.save();menu.show_toast("Touch layout reset");}
+  if(touch.layoutErasePending){touch.layoutErasePending=false;menu.settings.values.erase(touch_layout_key);menu.settings.save();}
   if(touch.is_psp()){ // TOUCH17: face-button settings (Controls page / editor): lock + spacing apply live; the menu shows the effective values
    if(touch.faceSavePending){touch.faceSavePending=false;menu.settings.set("android_touch_face_lock",touch.faceLock?1:0);menu.settings.set("android_touch_face_spacing",int(std::lround(touch.faceK*100.f)));}
-   if(touch.layoutErasePending){touch.layoutErasePending=false;menu.settings.values.erase(touch_layout_key);menu.settings.save();} // still the display-following default
    if(!touch.edit){const ImVec2 ds=ImGui::GetIO().DisplaySize;
     const int lk=menu.settings.get("android_touch_face_lock",-1),sp=menu.settings.get("android_touch_face_spacing",0);
     if(lk>=0&&(lk!=0)!=touch.faceLock){touch.set_face_lock(lk!=0,ds);touch.editDirty=false;if(!touch.autoLayout)touch.layoutSavePending=true;}

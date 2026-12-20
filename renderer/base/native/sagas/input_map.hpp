@@ -105,6 +105,41 @@ inline const TouchTarget* touch_target_named(System s, const char* id) {
  for (int i = 0; id && i < n; i++) if (!std::strcmp(t[i].id, id)) return &t[i];
  return nullptr;
 }
+
+// A multi-game launcher may share one renderer directory. Keep the 2.4
+// slot numbers and target names. An older unscoped binding remains the
+// fallback until the player changes or resets that button in this game.
+class TouchBindings {
+    System system;
+    std::string scope;
+    static std::string legacy(int i) { return "touchmap:" + std::to_string(i); }
+public:
+    TouchBindings(System s, const std::string& game) : system(s) {
+        if (s != System::GC || game.size() < 6) return;
+        const std::string id = game.substr(0, 6);
+        if (id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == std::string::npos)
+            scope = "gc_touchmap:" + id + ":";
+    }
+
+    template<class Map>
+    const TouchTarget* get(const Map& values, int slot) const {
+        if (!scope.empty()) {
+            auto entry = values.find(scope + std::to_string(slot));
+            if (entry != values.end()) return touch_target_named(system, entry->second.c_str());
+        }
+        auto old = values.find(legacy(slot));
+        return old == values.end() ? nullptr : touch_target_named(system, old->second.c_str());
+    }
+
+    template<class Map>
+    void set(Map& values, int slot, const char* target) const {
+        const auto key = scope.empty() ? legacy(slot) : scope + std::to_string(slot);
+        if (target) values[key] = target;
+        else if (!scope.empty() && values.count(legacy(slot))) values[key] = "";
+        else values.erase(key);
+    }
+};
+
 // The per-console row label of a GameCube-shaped PAD button on the Controls page (settings keys keep the GC names, so old bindings stay valid), nullptr = this console has no such button: the row is hidden.
 inline const char* pad_row_label(System s, unsigned bit, const char* gc_name) {
  if (s == System::GC) return gc_name;

@@ -19,6 +19,7 @@
 #include <SDL3/SDL_events.h>
 #include <imgui.h>
 #include "providence_art.hpp"
+#include "gamecube_touch.hpp"
 #include <array>
 #include <cmath>
 #include <algorithm>
@@ -182,6 +183,7 @@ struct AndroidTouch {
  // lens; 0 = no stars. (X/Y entries kept for identity if shapes change.)
  static constexpr int kStars[kSlots]={0,0,4,2,3,1,5,0,0,0,0,4,0,0,0,0,0,0,0,0,0};
  int profile=0;bool is_gba()const{return profile==2||profile==3;}bool is_psp()const{return profile==kPspProfile;}
+ bool gamecube()const{return profile==0||profile==1;}
  bool is_race()const{return profile==kRaceProfile;}bool psp_bits()const{return is_psp()||is_race();} // racing feeds the PSP pad too
  // The default PSP layout includes the controls used in Tag Team.
  // 16:9 / 20:9 / 4:3; "autoLayout" = no user layout loaded (fresh install / Reset): positions follow the display. A user's saved layout is plain fractions and is never touched.
@@ -211,10 +213,11 @@ struct AndroidTouch {
  static constexpr unsigned kBaseBit[kCount]={0,0,0x100,0x200,0x400,0x800,0x10,0x40,0x20,0x1000,0,0,kSelectBit};
  static constexpr unsigned kPspFaceBit[4]={0x20000u,0x40000u,0x80000u,0x100000u}; // Cross, Circle, Square, Triangle
  static constexpr unsigned kPspSelectBit=0x400000u; // PSP game Select from the SELECT control (publish_psp); one of the input_map.hpp targets
- const char* profile_name()const{if(const auto* l=lay())return l->name;return (is_psp()&&!pspTT)?(ps2Game?"PS2 fighter":"PSP fighter"):kProfileNames[profile];} // 2.2: the PS2 games' own console name (MENU's stale-reference list)
+ const char* profile_name()const{if(gamecube())return "GameCube";if(const auto* l=lay())return l->name;return (is_psp()&&!pspTT)?(ps2Game?"PS2 fighter":"PSP fighter"):kProfileNames[profile];} // 2.2: the PS2 games' own console name (MENU's stale-reference list)
  void apply_defaults(){for(int i=0;i<kCount;i++)controls[i].bit=(psp_bits()&&i>=2&&i<=5)?kPspFaceBit[i-2]:kBaseBit[i];for(int i=0;i<count();i++){controls[i].x=kDefaults[profile][i].x;controls[i].y=kDefaults[profile][i].y;controls[i].r=kDefaults[profile][i].r;controls[i].visible=kDefaults[profile][i].vis;}controls[kBall].visible=true;
   controls[kGfx].x=.125f;controls[kGfx].y=.08f;controls[kGfx].r=.026f;controls[kGfx].visible=true;
   controls[kFF].x=.125f;controls[kFF].y=.146f;controls[kFF].r=.026f;controls[kFF].visible=true; // 2.2 MENU: under GFX (GameCube / GBA); the PSP, PS2 and racing places below
+  if(gamecube()){controls[kCStick].visible=true;autoLayout=true;lastSize={0,0};place_gamecube({1920.f,1080.f});}
   if(is_psp()){faceLock=true;faceK=kFaceKDefault;autoLayout=true;lastSize={0,0};
    if(!pspTT)for(int i:{13,14,19,20})controls[i].visible=false; // DDS TPT UP DN are Tag Team actions
    if(ps2Trigger)for(int i:{13,14})controls[i].visible=true;
@@ -271,9 +274,36 @@ struct AndroidTouch {
  void face_centre(float& fx,float& fy,float& fr)const{fx=fy=fr=0;for(int i=2;i<=5;i++){fx+=controls[i].x;fy+=controls[i].y;fr+=controls[i].r;}fx*=.25f;fy*=.25f;fr*=.25f;}
  // Re-grid the four buttons about their centroid (toggle to Locked, spacing/size change).
  void face_regrid(ImVec2 s,float r=-1.f){float fx,fy,fr;face_centre(fx,fy,fr);face_place(fx,fy,r>0?r:fr,faceK,s);}
+ // Dimensions stay within thumb reach on phones and on 4:3 handhelds.
+ // Keep the center clear. The right column steps around a phone camera.
+ void place_gamecube(ImVec2 size){
+  const float w=size.x,h=size.y;
+  const float unit=std::min(h,w/1.45f);
+  const float inset=w>=1.9f*h ? .060f*unit : 0.f;
+  auto put=[&](int id,float x,float y,float radius){
+   auto& c=controls[id]; c.x=x/w; c.y=y/h; c.r=radius*unit/h;
+  };
+  auto left=[&](int id,float x,float y,float radius){put(id,x*unit+inset,h-y*unit,radius);};
+  auto right=[&](int id,float x,float y,float radius){put(id,w-x*unit-inset,h-y*unit,radius);};
+  left(kStick,.168f,.377f,.113f);
+  left(kDPad,.133f,.137f,.079f);
+  left(7,.144f,.591f,.058f);
+  right(kCStick,.525f,.147f,.080f);
+  right(2,.250f,.294f,.076f);
+  right(3,.356f,.174f,.051f);
+  right(4,.103f,.334f,.053f);
+  right(5,.282f,.443f,.054f);
+  right(6,.344f,.581f,.044f);
+  right(8,.168f,.581f,.058f);
+  put(9,w*.5f,h-.078f*unit,.037f);
+  put(kSelect,w*.5f,h-.176f*unit,.033f);
+  put(kBall,.104f*unit,.091f*unit,.047f);
+  put(kGfx,.104f*unit,.192f*unit,.031f);
+  put(kFF,.104f*unit,.271f*unit,.031f);
+ }
  void layout_for(ImVec2 s){
-  if(!psp_bits()||!autoLayout||s.x<=0||s.y<=0||(s.x==lastSize.x&&s.y==lastSize.y&&(!is_race()||lastAspect==pictureAspect)))return;
-  lastSize=s;if(is_race()){lastAspect=pictureAspect;place_race(s);}else if(lay())place_layout(s);else place_default(s);
+  if((!psp_bits()&&!gamecube())||!autoLayout||s.x<=0||s.y<=0||(s.x==lastSize.x&&s.y==lastSize.y&&(!is_race()||lastAspect==pictureAspect)))return;
+  lastSize=s;if(gamecube())place_gamecube(s);else if(is_race()){lastAspect=pictureAspect;place_race(s);}else if(lay())place_layout(s);else place_default(s);
  }
  // ---- 2.0 TOUCH racing layout: from the display size and the game picture's shape, around the game's HUD (kRaceHud). Units: u = display height/1000.
  // A screen with a bottom letterbox bar (the RG Slide) carries the steering, NITRO, BRAKE and GAS in the bar; a full 16:9 screen (the RP5) puts GAS and
@@ -1063,6 +1093,29 @@ struct AndroidTouch {
     }
     if(edit&&gesture.active&&gesture.control==i)dl->AddCircle(p,r+4*u,rimHot,40,1.6f*u);
     sel_ring(i,p,r,r,true);
+    continue;
+   }
+   if(gamecube()&&!diffLegacyLook){
+    using namespace eop;
+    gc_touch::Surface pad{*dl,alpha,u};
+    const auto a=shape(c);
+    const auto heat=i==kFF&&ffActive ? 1.f : anim[i];
+    const char* name=sendLabel[i]?sendLabel[i]:c.name;
+    if(i==kStick||i==kCStick) {
+     const bool cam=i==kCStick;
+     pad.stick(p,r,(cam?cx:sx)/127.f,(cam?cy:sy)/127.f,heat,cam);
+    } else if(i==kDPad) {
+     pad.dpad(p,r,buttons);
+    } else if((i==4||i==5)&&name&&std::strlen(name)==1) {
+     pad.wing(p,r,i==4,heat,name);
+    } else if(i==kFF) {
+     pad.fastForward(p,r,heat);
+    } else {
+     const auto accent=i==2?art::mint:i==3?gc_touch::coral:i==6?gc_touch::orchid:
+                       i==9?art::gold:i==kGfx?art::mint:gc_touch::frost;
+     pad.key(p,r*a.x,r*a.y,accent,heat,name,i==2||i==3||i==6,i==7||i==8);
+    }
+    sel_ring(i,p,r*a.x,r*a.y,a.x==a.y&&i!=kDPad);
     continue;
    }
    if(is_race()){race_paint(i,p,r,anim[i]>.4f||(i==kFF&&ffActive),held);if(edit&&gesture.active&&gesture.control==i)dl->AddCircle({c.x*size.x,c.y*size.y},c.r*size.y*1.18f,rimHot,40,1.6f*u);continue;}

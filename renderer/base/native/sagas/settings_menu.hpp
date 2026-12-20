@@ -1082,11 +1082,23 @@ struct SettingsMenu {
    check("Shift buttons","android_touch_race_shift",0,"For a manual gearbox; they show by themselves for a manual car",kIcPad);
    check("Touch HUD","android_touch_race_hud",1,"Replaces the game's race display with one built into the touch controls",kIcGauge);}
   int n=0;const input::TouchTarget* ts=input::touch_targets(sys_,n);
-  for(const auto& [slot,name]:touch_slots){const std::string key="touchmap:"+std::to_string(slot),cur=settings.get(key,std::string());const input::TouchTarget* now=input::touch_target_named(sys_,cur.c_str());
+  const input::TouchBindings bindings(sys_, game_id_text());
+  for(const auto& [slot,name]:touch_slots){
+   const input::TouchTarget* now=bindings.get(settings.values,slot);
    nui::Items items{{-1,"Default"}};for(int i=0;i<n;i++)items.push_back({i,ts[i].label});int v=now?int(now-ts):-1;
    char id[32];std::snprintf(id,sizeof id,"##tm%d",slot);
-   if(choice_row(id,kIcTouch,name.c_str(),nullptr,items,&v)){if(v<0){settings.values.erase(key);settings.save();}else settings.set(key,std::string(ts[v].id));input_rev++;}}
-  if(action_row("##tmreset",kIcRestore,"Restore the touch buttons",nullptr,nullptr,false)){erase_input_keys("touchmap:");show_toast("Touch buttons restored");}
+   if(choice_row(id,kIcTouch,name.c_str(),nullptr,items,&v)){
+    bindings.set(settings.values,slot,v<0?nullptr:ts[v].id);
+    settings.save();input_rev++;
+   }
+  }
+  if(action_row("##tmreset",kIcRestore,"Restore the touch buttons",nullptr,nullptr,false)){
+   if(sys_==input::System::GC){
+    for(const auto& row:touch_slots)bindings.set(settings.values,row.first,nullptr);
+    settings.save();input_rev++;
+   }else erase_input_keys("touchmap:");
+   show_toast("Touch buttons restored");
+  }
  }
  void page_shortcuts(){
   using namespace nui;const auto s=sys();

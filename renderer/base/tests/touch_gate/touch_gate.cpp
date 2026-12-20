@@ -37,6 +37,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <map>
 #include <utility>
 #include "android_touch.hpp"
 extern "C" {
@@ -657,12 +658,114 @@ static void run_game(const GameRow& gr, float W, float H) {
   }
 }
 
+#if __has_include("gamecube_touch.hpp")
+// Check the GameCube wire word independently of the names the UI displays.
+// The same targets must be playable even for a disc with no game table row.
+static void check_gamecube(const char* id) {
+  if (input::system_of(id) != input::System::GC) return;
+  T t;
+  t.set_profile_for_game(id);
+  t.configure(true, true, false);
+  static constexpr unsigned bits[] = {0x100,0x200,0x400,0x800,0x10,0x40,0x20,0x1000};
+  static constexpr ImVec2 screens[] = {{1280,960},{1920,1080},{2560,1600},{2048,1536},
+                                       {2340,1080},{2400,1080},{2424,1080},{2520,1080}};
+  check(t.gamecube() && t.autoLayout && !t.select_for_game(), "%s: expected GameCube defaults",id);
+  for (auto size:screens) {
+    ImGui::GetIO().DisplaySize=size;
+    t.layout_for(size);
+    for (int i=0;i<T::kSlots;++i) {
+      if (i<=T::kBall) check(t.shown(i), "%s: missing slot %d",id,i);
+      if (!t.in_play(i) || !t.shown(i)) continue;
+      const auto a=hit_area(t,i,size.x,size.y);
+      const char* issue=safe_fault(a,size.x,size.y);
+      check(!issue,"%s %.0fx%.0f: slot %d %s",id,size.x,size.y,i,issue?issue:"");
+      bool floating=false;
+      check(t.claim(t.controls[i].x,t.controls[i].y,size,floating)==i,
+            "%s %.0fx%.0f: slot %d not hittable at center",id,size.x,size.y,i);
+      for (int j=0;j<i;++j) {
+        if (!t.in_play(j) || !t.shown(j)) continue;
+        const float gap=area_gap(a,hit_area(t,j,size.x,size.y));
+        check(gap>0,"%s %.0fx%.0f: slots %d and %d overlap (gap %.2f)",id,size.x,size.y,i,j,gap);
+      }
+    }
+    auto finger=[&](int i,SDL_EventType type,float x=0.f,float y=0.f){
+      const auto& c=t.controls[i];
+      ev(t,type,100+i,c.x+x*c.r*size.y/size.x,c.y-y*c.r);
+      t.sample(false);
+    };
+    for (int slot=2;slot<=9;++slot) {
+      finger(slot,SDL_EVENT_FINGER_DOWN);
+      check(t.buttons==bits[slot-2],"%s: slot %d sent %#x",id,slot,t.buttons);
+      finger(slot,SDL_EVENT_FINGER_CANCELED);
+      check(t.buttons==0,"%s: slot %d stuck after interruption",id,slot);
+    }
+    finger(0,SDL_EVENT_FINGER_DOWN);
+    finger(1,SDL_EVENT_FINGER_DOWN);
+    finger(0,SDL_EVENT_FINGER_MOTION,.8f,.6f);
+    finger(1,SDL_EVENT_FINGER_MOTION,-.6f,-.8f);
+    finger(7,SDL_EVENT_FINGER_DOWN);
+    finger(8,SDL_EVENT_FINGER_DOWN);
+    check(t.buttons==0x60 && t.sx==102 && t.sy==76 && t.cx==-76 && t.cy==-102,
+          "%s: independent sticks or L+R chord",id);
+    finger(7,SDL_EVENT_FINGER_UP);
+    finger(2,SDL_EVENT_FINGER_DOWN);
+    check(t.buttons==0x120 && t.sx==102 && t.cy==-102,"%s: R+A while moving",id);
+    finger(2,SDL_EVENT_FINGER_UP);
+    finger(8,SDL_EVENT_FINGER_UP);
+    finger(4,SDL_EVENT_FINGER_DOWN);
+    check(t.buttons==0x400 && t.sx==102 && t.cx==-76,"%s: hold X with both sticks",id);
+    t.clear();
+    check(!(t.buttons||t.sx||t.sy||t.cx||t.cy),"%s: contacts survived reset",id);
+  }
+  std::map<std::string,std::string> prefs{{"touchmap:2","B"}};
+  const input::TouchBindings active(input::System::GC,id), other(input::System::GC,"OTHER1");
+  check(active.get(prefs,2) && active.get(prefs,2)->send==0x200,"%s: legacy binding lost",id);
+  active.set(prefs,2,"Z");
+  auto* target=active.get(prefs,2);
+  check(target && target->send==0x10 && other.get(prefs,2) && other.get(prefs,2)->send==0x200,
+        "%s: shared-folder override leaked between games",id);
+  if(target) {
+    t.map_send(2,target->send,target->label);
+    const auto& c=t.controls[2];
+    ev(t,SDL_EVENT_FINGER_DOWN,81,c.x,c.y);
+    t.sample(false);
+    check(t.buttons==0x10 && std::strcmp(t.sendLabel[2],"Z")==0,"%s: displayed map and pad disagree",id);
+    t.clear();
+  }
+  active.set(prefs,2,nullptr);
+  check(!active.get(prefs,2) && other.get(prefs,2),"%s: inherited binding after reset",id);
+  t.reset_send();
+  t.begin_edit();
+  t.selected=2;
+  t.toggle_selected_visible();
+  t.end_edit(false);
+  check(t.shown(2) && t.autoLayout,"%s: cancel did not restore the default layout",id);
+  t.begin_edit();
+  t.selected=1;
+  t.toggle_selected_visible();
+  t.end_edit(true);
+  const std::string layout=t.serialize();
+  T restored; restored.set_profile_for_game(id);
+  check(restored.parse(layout) && !restored.shown(1),"%s: hidden C-stick did not survive reload",id);
+  restored.autoLayout=false;
+  restored.layout_for({1280,960});
+  check(restored.serialize()==layout,"%s: saved positions changed after rotation",id);
+  restored.begin_edit();restored.reset_profile_defaults();restored.end_edit(true);
+  check(restored.autoLayout && restored.shown(1) && restored.layoutErasePending,
+        "%s: reset did not request deletion of the saved layout",id);
+}
+#endif
+
 int main(int argc, char** argv) {
   ImGui::CreateContext(); ImGuiIO& io = ImGui::GetIO(); io.DeltaTime = 1.f / 60; unsigned char* px; int w, h; io.Fonts->GetTexDataAsRGBA32(&px, &w, &h);
   std::vector<Game> games; int fails = 0, checks = 0;
   for (const auto& gr : kGames) {
     games.push_back({gr.id, gr.name}); G = &games.back();
     run_game(gr, 1920.f, 1080.f); run_game(gr, 1280.f, 960.f); layout_rows(gr); uses_rows(gr);   // L: the game's own layouts (2.2); U: every used function (2.2)
+#if __has_include("gamecube_touch.hpp")
+    check_gamecube(gr.id);
+    if (&gr == kGames) check_gamecube("GDEMO1");
+#endif
     ff_rows(gr);   // F: the fast-forward pill (2.2 MENU)
     fails += int(G->fail.size()); checks += G->checks;
     std::printf("%-10s %-34s profile %d  checks %4d  failed %zu\n", gr.id, gr.name, G->profile, G->checks, G->fail.size());
