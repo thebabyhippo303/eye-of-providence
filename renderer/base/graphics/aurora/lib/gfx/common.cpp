@@ -220,6 +220,9 @@ struct RenderPass {
   TextureHandle resolveTarget;
   GXTexFmt resolveFormat = GX_TF_RGBA8;
   ClipRect resolveRect;
+  bool hasResolveDstOrigin = false;
+  uint32_t resolveDstX = 0;
+  uint32_t resolveDstY = 0;
   Range resolveUniformRange;
   tex_copy_conv::ConvRequest::CopyFilter copyFilter;  // EFB copy filter: params, uniform block (efb / rect at encode)
   Vec4<float> clearColorValue{0.f, 0.f, 0.f, 0.f};
@@ -885,7 +888,7 @@ void set_copy_filter(const EfbCopyFilterParams& filter) {
 
 void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                   Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat,
-                  const ClipRect* sampleRect) {
+                  const ClipRect* sampleRect, const ClipRect* dstOrigin) {
   const ClipRect sampled = sampleRect ? *sampleRect : rect;
   // Resolve current render pass
   auto& prevPass = current_render_passes()[g_currentRenderPass];
@@ -893,6 +896,9 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
   prevPass.resolveTarget = std::move(texture);
   prevPass.resolveRect = sampled;
   prevPass.resolveFormat = resolveFormat;
+  prevPass.hasResolveDstOrigin = dstOrigin != nullptr;
+  prevPass.resolveDstX = dstOrigin ? static_cast<uint32_t>(std::max(0, dstOrigin->x)) : 0u;
+  prevPass.resolveDstY = dstOrigin ? static_cast<uint32_t>(std::max(0, dstOrigin->y)) : 0u;
   // Push UV transform uniform for tex_copy_conv (crop region in UV space)
   const auto srcW = static_cast<float>(prevPass.targetSize.width);
   const auto srcH = static_cast<float>(prevPass.targetSize.height);
@@ -2327,8 +2333,9 @@ static void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& pa
   if (passInfo.resolveTarget) {
     const auto& dstSize = passInfo.resolveTarget->size;
     const bool needsConversion = tex_copy_conv::needs_conversion(passInfo.resolveFormat);
-    const bool needsScaling = dstSize.width != static_cast<uint32_t>(passInfo.resolveRect.width) ||
-                              dstSize.height != static_cast<uint32_t>(passInfo.resolveRect.height);
+    const bool needsScaling = !passInfo.hasResolveDstOrigin &&
+                              (dstSize.width != static_cast<uint32_t>(passInfo.resolveRect.width) ||
+                               dstSize.height != static_cast<uint32_t>(passInfo.resolveRect.height));
     const bool isDepth = gx::is_depth_format(passInfo.resolveFormat);
     // Scaled copies sample linearly; 1:1 copies take texels as they are.
     const auto sampling = needsScaling ? tex_copy_conv::SampleFilter::Linear : tex_copy_conv::SampleFilter::Nearest;
@@ -2360,6 +2367,11 @@ static void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& pa
       };
       const wgpu::TexelCopyTextureInfo dst{
           .texture = passInfo.resolveTarget->texture,
+          .origin =
+              wgpu::Origin3D{
+                  .x = passInfo.hasResolveDstOrigin ? passInfo.resolveDstX : 0u,
+                  .y = passInfo.hasResolveDstOrigin ? passInfo.resolveDstY : 0u,
+              },
       };
       const wgpu::Extent3D size{
           .width = static_cast<uint32_t>(passInfo.resolveRect.width),

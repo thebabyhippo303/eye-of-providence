@@ -760,17 +760,26 @@ struct EfbCopyInfo { uint32_t width, height, format, bytes; uint64_t ram_hash; u
 // 640x224 texture; stretched over it, every shadow came out twice as large and twice as far from the origin.
 struct PlacedCopy { uint32_t width, height; };
 absl::flat_hash_map<uint32_t, PlacedCopy> g_placedCopies;
-// Bytes per row of tiles of a GX texture `width` texels wide (4-bit formats: 8x8 tiles of 32 bytes; RGBA8: 4x4
-// tiles of 64; every other format: 32-byte tiles four rows high).
-static uint32_t gx_tile_row_bytes(uint32_t width, uint32_t format) {
+// Placed copy base addresses that also receive tiled sub-rectangle copies at positive byte offsets (e.g. split-screen
+// left + right half GXCopyTex sharing one full-width row stride).
+absl::flat_hash_map<uint32_t, bool> g_placedSubCopies;
+struct GxTileDims { uint32_t w, h, bytes; };
+static GxTileDims gx_tile_dims(uint32_t format) {
   const bool four_bit = format == GX_TF_I4 || format == GX_TF_C4 || format == GX_TF_CMPR || format == GX_CTF_R4 ||
                         format == GX_CTF_Z4;
   const uint32_t tile_w = format == GX_TF_RGBA8 ? 4u : four_bit ? 8u : (format == GX_TF_I8 || format == GX_TF_IA4 ||
                           format == GX_TF_C8 || format == GX_CTF_RA4 || format == GX_CTF_A8 || format == GX_CTF_R8 ||
                           format == GX_CTF_G8 || format == GX_CTF_B8 || format == GX_TF_Z8 || format == GX_CTF_Z8M ||
                           format == GX_CTF_Z8L) ? 8u : 4u;
+  const uint32_t tile_h = four_bit ? 8u : 4u;
   const uint32_t tile_bytes = format == GX_TF_RGBA8 || format == GX_TF_Z24X8 ? 64u : 32u;
-  return (width + tile_w - 1u) / tile_w * tile_bytes;
+  return {tile_w, tile_h, tile_bytes};
+}
+// Bytes per row of tiles of a GX texture `width` texels wide (4-bit formats: 8x8 tiles of 32 bytes; RGBA8: 4x4
+// tiles of 64; every other format: 32-byte tiles four rows high).
+static uint32_t gx_tile_row_bytes(uint32_t width, uint32_t format) {
+  const auto d = gx_tile_dims(format);
+  return (width + d.w - 1u) / d.w * d.bytes;
 }
 absl::flat_hash_map<uint32_t, EfbCopyInfo> g_efbCopyInfo;
 uint64_t g_efbCopyStale = 0;
@@ -1269,6 +1278,7 @@ void drop_cached_textures() {
   g_efbCopyTextures = {};
   g_efbCopyInfo = {};
   g_placedCopies = {};
+  g_placedSubCopies = {};
   g_efbCopyPool = {};
   g_xfbRamTextures = {};
   g_xfbCopyRamHash = {};
@@ -3844,20 +3854,66 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
   }
   // A placed copy (g_placedCopies): the texture takes the descriptor's size; the EFB rectangle it maps onto grows
   // by the same factors, so the copy lands on its own texels at the top-left and the rest reads past the copied
-  // rectangle (clamped at the EFB's edge).
+  // rectangle (clamped at the EFB's edge). When a second GXCopyTex targets a tile-aligned sub-offset inside that
+  // same parent texture (same format and row stride, e.g. split-screen right half), composite directly into the
+  // parent texture at that texel origin so both halves live in the single sampled texture.
   gfx::ClipRect placedRect = srcRect;
   bool placed = false;
+  bool hasSubDst = false;
+  gfx::ClipRect subDstOrigin{};
+  TextureHandle subParentHandle{};
+  const bool want_conv_early = !is_xfb && gfx::tex_copy_conv::needs_conversion(fmt);
   if (!is_xfb) {
     const uint32_t cw = std::max(1u, cmd.width >> scaleShift), ch = std::max(1u, cmd.height >> scaleShift);
-    if (const auto pc = g_placedCopies.find(cmd.dest_address); pc != g_placedCopies.end() &&
-        pc->second.width >= cw && pc->second.height >= ch && (pc->second.width > cw || pc->second.height > ch) &&
-        gx_tile_row_bytes(pc->second.width, static_cast<uint32_t>(fmt)) == cmd.dest_stride_bytes) {
-      const double fx = double(pc->second.width) / cw, fy = double(pc->second.height) / ch;
-      dstWidth = std::max<uint32_t>(1u, uint32_t(std::lround(dstWidth * fx)));
-      dstHeight = std::max<uint32_t>(1u, uint32_t(std::lround(dstHeight * fy)));
-      placedRect.width = static_cast<int32_t>(std::lround(srcRect.width * fx));
-      placedRect.height = static_cast<int32_t>(std::lround(srcRect.height * fy));
-      placed = true;
+    if (!want_conv_early && !cmd.half_scale && cmd.dest_stride_bytes != 0u) {
+      const auto td = gx_tile_dims(static_cast<uint32_t>(fmt));
+      for (const auto& [base, pc] : g_placedCopies) {
+        if (cmd.dest_address <= base) continue;
+        const auto infoIt = g_efbCopyInfo.find(base);
+        const auto texIt = g_efbCopyTextures.find(base);
+        if (infoIt == g_efbCopyInfo.end() || texIt == g_efbCopyTextures.end() || !texIt->second) continue;
+        if (infoIt->second.format != static_cast<uint32_t>(fmt) || infoIt->second.stride != cmd.dest_stride_bytes)
+          continue;
+        if (gx_tile_row_bytes(pc.width, static_cast<uint32_t>(fmt)) != cmd.dest_stride_bytes) continue;
+        const uint32_t off = cmd.dest_address - base;
+        const uint32_t row = off / cmd.dest_stride_bytes;
+        const uint32_t colBytes = off % cmd.dest_stride_bytes;
+        if (colBytes % td.bytes != 0u) continue;
+        const uint32_t dstTexX = (colBytes / td.bytes) * td.w;
+        const uint32_t dstTexY = row * td.h;
+        if (dstTexX + cw > pc.width || dstTexY + ch > pc.height) continue;
+        const auto& pSize = texIt->second->size;
+        const uint32_t dx = static_cast<uint32_t>(std::lround(double(dstTexX) * pSize.width / pc.width));
+        const uint32_t dy = static_cast<uint32_t>(std::lround(double(dstTexY) * pSize.height / pc.height));
+        if (dx + static_cast<uint32_t>(srcRect.width) <= pSize.width &&
+            dy + static_cast<uint32_t>(srcRect.height) <= pSize.height) {
+          subParentHandle = texIt->second;
+          subDstOrigin.x = static_cast<int32_t>(dx);
+          subDstOrigin.y = static_cast<int32_t>(dy);
+          hasSubDst = true;
+          g_placedSubCopies.insert_or_assign(base, true);
+          break;
+        }
+      }
+    }
+    if (!hasSubDst) {
+      if (const auto pc = g_placedCopies.find(cmd.dest_address); pc != g_placedCopies.end() &&
+          pc->second.width >= cw && pc->second.height >= ch && (pc->second.width > cw || pc->second.height > ch) &&
+          gx_tile_row_bytes(pc->second.width, static_cast<uint32_t>(fmt)) == cmd.dest_stride_bytes) {
+        const double fx = double(pc->second.width) / cw, fy = double(pc->second.height) / ch;
+        dstWidth = std::max<uint32_t>(1u, uint32_t(std::lround(dstWidth * fx)));
+        dstHeight = std::max<uint32_t>(1u, uint32_t(std::lround(dstHeight * fy)));
+        if (!want_conv_early && !cmd.half_scale && g_placedSubCopies.contains(cmd.dest_address)) {
+          // Composite only the copied source rectangle at (0, 0) so sibling sub-copies keep their regions.
+          subDstOrigin.x = 0;
+          subDstOrigin.y = 0;
+          hasSubDst = true;
+        } else {
+          placedRect.width = static_cast<int32_t>(std::lround(srcRect.width * fx));
+          placedRect.height = static_cast<int32_t>(std::lround(srcRect.height * fy));
+          placed = true;
+        }
+      }
     }
   }
   if (lfx::any()) {
@@ -3865,8 +3921,10 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
     lfx::on_copy(cmd, is_xfb, dstWidth, dstHeight);
   }
   // The destination's texture: reused in place when size and kind match, else a parked or a new one (below).
+  TextureHandle handle = subParentHandle;
+  if (!handle) {
   auto it = g_efbCopyTextures.find(cmd.dest_address);
-  TextureHandle handle = it != g_efbCopyTextures.end() ? it->second : TextureHandle{};
+  handle = it != g_efbCopyTextures.end() ? it->second : TextureHandle{};
   const bool want_conv = !is_xfb && gfx::tex_copy_conv::needs_conversion(fmt);
   const u32 want_gx = want_conv ? static_cast<u32>(fmt) : static_cast<u32>(GX_TF_RGBA8);
   if (!handle || handle->size.width != dstWidth || handle->size.height != dstHeight || handle->gxFormat != want_gx) {
@@ -3928,6 +3986,7 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
         g_xfbCopyRamHash.insert_or_assign(cmd.dest_address, XfbCopyRam{xfb_ram_hash(cmd.dest_address, b), b});
       }
     }
+  }
   if (g_copyStatsOn) {
     CopyStat& st = g_copyStats[cmd.dest_address];
     if (st.copies > 0 && !st.used) ++st.dead;
@@ -3972,7 +4031,7 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
   // Resolve the EFB into the copy texture (converted for its format, filtered), then clear the EFB if asked.
   set_copy_filter(filter);
   resolve_pass(handle, srcRect, clear_color, clear_alpha, clear_depth, copyClearRgba, clearDepth, fmt,
-               placed ? &placedRect : nullptr);
+               placed ? &placedRect : nullptr, hasSubDst ? &subDstOrigin : nullptr);
   // Copy-to-RAM of a display copy (exact XFB bytes for a game that reads them): the newest EFB read-back, encoded to
   // 4:2:2 YUYV into guest RAM. Without a read-back yet nothing is written (the GPU copy is still presented).
   // YUYV packs pixel pairs, so the width must be even (and at least one pair).
@@ -4225,6 +4284,38 @@ bool record_plan_draw(const core::DrawPlan& plan) {
             gx_tile_row_bytes(width, static_cast<uint32_t>(format)) == inf->second.stride)
           g_placedCopies.insert_or_assign(address, PlacedCopy{width, height});
         return copy->second;
+      }
+    } else if (width > 0u && height > 0u) {
+      // A texture sampled at a base address that only received sub-rectangle EFB copies at positive tile-aligned
+      // offsets with the descriptor's own row stride (e.g. split-screen P2 bloom buffers copied to base + 0x1400):
+      // register the parent placed texture so the sub-copies composite directly into it instead of decoding RAM.
+      const auto td = gx_tile_dims(format);
+      const uint32_t rowBytes = gx_tile_row_bytes(width, format);
+      const uint32_t totalBytes = rowBytes * ((height + td.h - 1u) / td.h);
+      for (const auto& [subAddr, subInfo] : g_efbCopyInfo) {
+        if (subAddr <= address || subAddr - address >= totalBytes) continue;
+        if (subInfo.format != format || subInfo.stride != rowBytes) continue;
+        const auto subTexIt = g_efbCopyTextures.find(subAddr);
+        if (subTexIt == g_efbCopyTextures.end() || !subTexIt->second) continue;
+        const uint32_t off = subAddr - address;
+        const uint32_t row = off / rowBytes;
+        const uint32_t colBytes = off % rowBytes;
+        if (colBytes % td.bytes != 0u) continue;
+        const uint32_t dstTexX = (colBytes / td.bytes) * td.w;
+        const uint32_t dstTexY = row * td.h;
+        if (dstTexX + subInfo.width > width || dstTexY + subInfo.height > height) continue;
+        const uint32_t scaleX = std::max(1u, static_cast<uint32_t>(std::lround(double(subTexIt->second->size.width) / std::max(1u, subInfo.width))));
+        const uint32_t scaleY = std::max(1u, static_cast<uint32_t>(std::lround(double(subTexIt->second->size.height) / std::max(1u, subInfo.height))));
+        const uint32_t parentW = width * scaleX;
+        const uint32_t parentH = height * scaleY;
+        const bool conv = gfx::tex_copy_conv::needs_conversion(static_cast<GXTexFmt>(format));
+        if (conv) break;
+        TextureHandle parent = new_render_texture(parentW, parentH, GX_TF_RGBA8, "GXCore EFB placed parent");
+        g_placedCopies.insert_or_assign(address, PlacedCopy{width, height});
+        g_placedSubCopies.insert_or_assign(address, true);
+        g_efbCopyTextures.insert_or_assign(address, parent);
+        g_efbCopyInfo.insert_or_assign(address, EfbCopyInfo{width, height, format, totalBytes, 0u, rowBytes});
+        return parent;
       }
     }
     const uint32_t tsize = std::min(size, available);  // texel bytes actually readable
