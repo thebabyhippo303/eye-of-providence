@@ -119,7 +119,7 @@ struct SettingsMenu {
  PerformanceHud* hud=nullptr;unsigned* internal_scale=nullptr;std::string output,backend;
 
  static bool env_pack_set(const char* k){const char* v=std::getenv(k);return v&&*v&&std::strcmp(v,"none")!=0;}
- static bool env_pack_linked(){return env_pack_set("NIMBUS_PS2_TEX_PACK")||env_pack_set("NIMBUS_PSP_TEX_PACK")||env_pack_set("NIMBUS_AGB_PACK")||env_pack_set("SAGAS_TEXTURE_PACK");}
+ static bool env_pack_linked(){return env_pack_set("NIMBUS_PS2_TEX_PACK")||env_pack_set("NIMBUS_PSP_TEX_PACK")||env_pack_set("NIMBUS_AGB_PACK")||env_pack_set("SAGAS_TEXTURE_PACK")||env_pack_set("GC_TEX_PACK")||env_pack_set("SAGAS_TEX_PACK");}
  void init(const std::string& out,const std::string& api,SagasControls* c,PerformanceHud* h,unsigned* scale){
   output=out;backend=api;controls=c;hud=h;internal_scale=scale;settings.load(settings_dir(output+"/user"));
   if(env_pack_linked()&&settings.get("texture_pack",1)==0&&settings.get("texture_pack_user_off",0)==0)settings.set("texture_pack",1);
@@ -180,7 +180,7 @@ struct SettingsMenu {
   if(l==Look::Classic){apply_scale(1);gx::set_texture_pack_enabled(false);}
   else{apply_scale(unsigned(std::clamp(settings.get("scale",int(*internal_scale)),1,6)));apply_textures();}
   apply_aspect();apply_frame_rate();
-  const bool fps60=settings.get("frame_rate",0)==1;
+  const bool fps60=native_fps()<45.0&&settings.get("frame_rate",0)==1;
   if(l!=Look::Settings)show_toast(std::string(l==Look::Classic?"Classic":"Remastered")+" graphics - "+graphics_summary()+(l==Look::Classic?classic_extra():fps60?", 60 fps":""));}
  // The internal resolution now, for the performance overlay's Res row ("1920x1344"): the same per-console reading as graphics_summary().
  std::string resolution_text()const{int k=1;unsigned w=640,h=480;
@@ -195,7 +195,7 @@ struct SettingsMenu {
  const char* classic_extra()const{
   if(host_cel)return ", 240x160 picture, the game's own frame rate";
   switch(input_system()){case input::System::PSP:return ", 480x272 picture (the PSP's own wide screen), the game's own frame rate";
-   case input::System::PS2:return ", 4:3, the game's own frame rate";case input::System::GBA:return ", 240x160 picture, the game's own frame rate";default:return ", 4:3, 30 fps";}}
+   case input::System::PS2:return ", 4:3, the game's own frame rate";case input::System::GBA:return ", 240x160 picture, the game's own frame rate";default:return native_fps()>=45.0?", 4:3, 60 fps":", 4:3, 30 fps";}}
  void toggle_classic(){set_look(look==Look::Classic?Look::Remastered:Look::Classic);if(input::input_log())std::fprintf(stderr,"[input] look -> %s\n",look==Look::Classic?"classic":"remastered");}
  // SELECT touch button: cycle the user-facing graphics presets in game. Every
  // step goes through the Video page's own keys and set_look(), so the menu
@@ -231,7 +231,7 @@ struct SettingsMenu {
  // (gxcore widescreen_votes) and switches after a few frames that agree, so menus and cut-ins do not flicker it.
  // Classic is the whole original console: 30 fps and the stock CPU clock too; any other look uses the settings.
  void apply_frame_rate(){if(!controls)return;if(host_cel){controls->frame_rate=0;controls->cpu_clock=0;return;}if(look==Look::Classic){controls->frame_rate=0;controls->cpu_clock=100;return;}
-  controls->frame_rate=settings.get("frame_rate",0)==1?60:0;controls->cpu_clock=settings.get("cpu_clock",0);}
+  controls->frame_rate=(native_fps()<45.0&&settings.get("frame_rate",0)==1)?60:0;controls->cpu_clock=settings.get("cpu_clock",0);}
  bool auto_wide=false;int auto_streak=0;
  // HD movie pack loaded (renderer sets it); the replacement shows when on and the look is not Classic.
  // Dynamic resolution (live_graphics.cpp dynres_step, dynamic_resolution.hpp): never above the chosen level; not in Classic.
@@ -241,7 +241,22 @@ struct SettingsMenu {
  unsigned scale_setting(){if(host_cel)return unsigned(std::clamp((settings.get("agb_scale",3)+2)/3,1,3));return unsigned(std::clamp(settings.get("scale",int(internal_scale?*internal_scale:1u)),1,6));}
  // AGB cel strength 0..11 from "cel_level", migrating the legacy boolean "cel" (game_visuals.hpp).
  int cel_level()const{return resolve_cel_level(settings.values.contains("cel_level"),settings.get("cel_level",0),settings.values.contains("cel"),settings.get("cel",0));}
- double target_fps(){return host_cel?16777216.0/280896.0:settings.get("frame_rate",0)==1?60.0:30.0;}
+ std::atomic<double> host_target_fps{0.0};
+ double native_fps()const{
+  if(host_cel)return 16777216.0/280896.0;
+  const double h=host_target_fps.load(std::memory_order_relaxed);
+  if(h>=15.0&&h<=240.0)return h;
+  for(const char* k:{"EOP_TARGET_FPS","NIMBUS_TARGET_FPS"}){
+   if(const char* e=std::getenv(k);e&&*e){const double v=std::atof(e);if(v>=15.0&&v<=240.0)return v;}}
+  const std::string id=game_id_text();
+  if(id=="GZEE70")return 30.0;
+  return 60.0;
+ }
+ double target_fps()const{
+  const double base=native_fps();
+  if(!host_cel&&look!=Look::Classic&&base<45.0&&settings.get("frame_rate",0)==1)return 60.0;
+  return base;
+ }
  // Frame interpolation (live_graphics.cpp ip_*): an in-between picture for every 30 fps picture; never in Classic.
  bool frame_interp(){return !host_cel&&look!=Look::Classic&&settings.get("frame_interp",0)!=0;}
  // Stylized looks (gxcore set_stylize, applied every frame): cel-shaded fighters, anime-style effects; never in Classic.
@@ -596,9 +611,13 @@ struct SettingsMenu {
    if(slider_row("speed",kIcGauge,"Game speed","100% is normal speed. Set 0 to run uncapped.",&pct,0,400,"%d%%",5)){controls->speed=pct/100.0;settings.set("speed",pct);}}
   check("Pause while this menu is open","pause_in_menu",1,"An online session never pauses",kIcPause);
   if(s==input::System::GBA)note("The game runs at its own 59.73 frames a second.");
-  if(s==input::System::GC){   // frame_rate / cpu_clock: the GameCube host only (nimbushost-ee.c)
-   if(combo("Frame rate","frame_rate",{{0,"30 fps - original"},{1,"60 fps - experimental"}},0,"60 fps is experimental and can double CPU and GPU work.",kIcFilm))apply_frame_rate();
-   if(combo("CPU clock","cpu_clock",{{0,"Auto - stock at 30 fps, 500% at 60 fps"},{100,"100% - stock"},{200,"200%"},{300,"300%"},{500,"500%"}},0,"Changes CPU timing while keeping the same game speed.",kIcChip))apply_frame_rate();}
+  if(s==input::System::GC){   // frame_rate / cpu_clock: the GameCube host
+   if(native_fps()<45.0){
+    if(combo("Frame rate","frame_rate",{{0,"30 fps - original"},{1,"60 fps - experimental"}},0,"60 fps is experimental and can double CPU and GPU work.",kIcFilm))apply_frame_rate();
+   } else {
+    char fn[64];std::snprintf(fn,sizeof fn,"The game runs at its own %.0f frames a second.",native_fps());note(fn);
+   }
+   if(combo("CPU clock","cpu_clock",{{0,native_fps()<45.0?"Auto - stock at 30 fps, 500% at 60 fps":"Auto - stock 100%"},{100,"100% - stock"},{200,"200%"},{300,"300%"},{500,"500%"}},0,"Changes CPU timing while keeping the same game speed.",kIcChip))apply_frame_rate();}
   if(const unsigned av=ps2_perf_avail.load(std::memory_order_relaxed);s==input::System::PS2&&av){   // the performance options, default off = the exact picture
    head("FASTER PICTURE");
 #if defined(__ANDROID__)

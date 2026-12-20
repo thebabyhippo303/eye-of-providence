@@ -13,6 +13,7 @@ EXPORTS
   sagas_gx_graphics_frame_count
   sagas_gx_graphics_max_speed
   sagas_gx_graphics_metrics
+  sagas_gx_graphics_target_fps
   sagas_gx_graphics_native_list
   sagas_gx_graphics_open
   sagas_gx_graphics_present

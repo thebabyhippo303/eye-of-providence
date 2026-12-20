@@ -40,7 +40,7 @@ inline constexpr const char kRendererFinalMarker[]="NIMBUS_RENDERER_FINAL=0";
 // submission thread. max_speed is the game speed the slowest of them could
 // sustain if pacing were off.
 struct HudMetrics {
- double fps=0,speed=0,max_speed=0,vi_rate=0;bool paused=false,speed_reported=false;
+ double fps=0,target_fps=0,speed=0,max_speed=0,vi_rate=0;bool paused=false,speed_reported=false;
  double load_cpu=-1,load_gx=-1,load_gpu=-1;
  double interp_fps=-1;  // in-between pictures per second while frame interpolation is on (-1: off)
  // Netplay (sagas_gx_netplay_stats): a session is on; its ping and input delay. Off: the row is not drawn.
@@ -124,7 +124,13 @@ struct PerformanceHud {
    const double g=m.np_p95>=0?m.np_p95:m.np_ping;char* v=row("Ping",g<0?nui::kText3:g<60?nui::kGreen:g<120?nui::kGold:nui::kRed);
    if(m.np_ping>=0){char p95[32]="";if(m.np_p95>=0)std::snprintf(p95,sizeof p95," (p95 %.0f)",m.np_p95);std::snprintf(v,120,"%.0f ms%s  delay %d%s%s",m.np_ping,p95,m.np_delay,m.np_via[0]?"  ":"",m.np_via);}
    else std::snprintf(v,120,"--  delay %d%s%s",m.np_delay,m.np_via[0]?"  ":"",m.np_via);}
-  if(fps||(quick_fps&&!has_rows())){std::snprintf(row("FPS",nui::kIvory),120,"%.1f",m.fps);
+  if(fps||(quick_fps&&!has_rows())){
+   if(!simple&&m.target_fps>0.0){
+    const unsigned fc=m.fps>0.0?grade(m.fps,0.95*m.target_fps,0.80*m.target_fps):nui::kIvory;
+    std::snprintf(row("FPS",fc),120,"%.1f / %.0f",m.fps,m.target_fps);
+   } else {
+    std::snprintf(row("FPS",nui::kIvory),120,"%.1f",m.fps);
+   }
    if(m.interp_fps>=0){std::snprintf(row("Interp",nui::kMint),120,"+%.1f",m.interp_fps);std::snprintf(row("Shown",nui::kText),120,"%.1f",m.fps+m.interp_fps);}}   // frame interpolation: in-between pictures, and game + in-between
   if(frametime)std::snprintf(row("Frame",nui::kText),120,"%.1f ms",m.fps>0?1000/m.fps:0);
   if(speed){

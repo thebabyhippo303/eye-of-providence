@@ -141,6 +141,7 @@ void sagas_gx_graphics_content_aspect(void* opaque, unsigned width, unsigned hei
 void sagas_gx_graphics_frame_count(void* opaque, unsigned long long count);
 void sagas_gx_graphics_max_speed(void* opaque, double speed);
 void sagas_gx_graphics_metrics(void* opaque, double fps, double vps, double speed);
+void sagas_gx_graphics_target_fps(void* opaque, double fps);
 void sagas_gx_host_stats(void* g, const SagasHostStats* st);
 void sagas_gx_netplay_stats(void* g, const NpStats* st);
 unsigned long sagas_gx_state_save(void* opaque, void* out, unsigned long cap);

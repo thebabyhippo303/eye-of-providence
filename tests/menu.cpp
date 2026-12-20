@@ -93,6 +93,7 @@ void overlay(ImVec2 display, int corner, float size, bool touch) {
   check(dl->VtxBuffer.Size==count,"F3 did not hide quick readout");
   hud.fps=hud.speed=hud.maximum=hud.load=hud.frametime=hud.vi=hud.resolution=true;
   hud.res_text="1920x1440";
+  m.target_fps=(corner%2)==0?60.0:30.0;
   m.speed_reported=true;
   m.speed=1;
   m.max_speed=1.47;

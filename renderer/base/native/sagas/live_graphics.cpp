@@ -572,7 +572,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  // The host reports the game CPU thread's headroom; the renderer threads'
  // loads give theirs. The maximum speed is the slowest stage's.
  s::HudMetrics metrics(){
-  s::HudMetrics m;m.fps=shown_fps;m.vi_rate=present_hz;
+  s::HudMetrics m;m.fps=shown_fps;m.target_fps=menu.target_fps();m.vi_rate=present_hz;
   const double rate=game_speed.load();
   m.speed_reported=rate>=0;m.speed=std::max(0.0,rate);
   {const double hfps=game_fps.load();if(!fast_forward&&controls.speed==1.0&&m.speed>0.0&&m.speed<0.85&&hfps>0.0&&m.fps>hfps*1.25)m.fps=hfps;}
@@ -585,6 +585,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   m.load_cpu=cpu_busy>=0?std::clamp(cpu_busy,0.0,1.0):(cpu_max>0&&m.speed>0?std::min(1.0,m.speed/cpu_max):-1);m.load_gx=load_gx;m.load_gpu=load_gpu;
   double best=cpu_max;
   for(const double l:{load_gx,load_gpu})if(l>0.01&&m.speed>0){const double stage=m.speed/l;best=best>0?std::min(best,stage):stage;}
+  if((fast_forward||controls.speed==0.0)&&m.speed>0.0)best=m.speed;
   m.max_speed=best;m.paused=controls.paused!=0;m.interp_fps=ip_active?interp_fps:-1;return m;
  }
  // Menu and hotkeys; true when the key was used (not passed to the game).
@@ -3677,6 +3678,12 @@ extern "C" void sagas_gx_graphics_content_aspect(void* opaque,unsigned width,uns
 extern "C" void sagas_gx_graphics_frame_count(void* opaque,unsigned long long count){static_cast<Live*>(opaque)->core_frame_count=count;}
 
 extern "C" void sagas_gx_graphics_max_speed(void* opaque,double speed){if(std::isfinite(speed)&&speed>=0)static_cast<Live*>(opaque)->max_speed=speed;}
+extern "C" void sagas_gx_graphics_target_fps(void* opaque,double fps){
+ if(!opaque||!std::isfinite(fps)||fps<15.0||fps>240.0)return;
+ auto& m=static_cast<Live*>(opaque)->menu;
+ m.host_target_fps.store(fps,std::memory_order_relaxed);
+ m.apply_frame_rate();
+}
 // Save states: wait for the GX stream to drain, then serialize the GPU state
 // as a command stream (returns its size; copies when cap is large enough).
 extern "C" void sagas_gx_stream_sync(void* opaque){static_cast<Live*>(opaque)->stream_sync();}
