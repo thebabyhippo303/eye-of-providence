@@ -242,7 +242,7 @@ struct SettingsMenu {
  // AGB cel strength 0..11 from "cel_level", migrating the legacy boolean "cel" (game_visuals.hpp).
  int cel_level()const{return resolve_cel_level(settings.values.contains("cel_level"),settings.get("cel_level",0),settings.values.contains("cel"),settings.get("cel",0));}
  std::atomic<double> host_target_fps{0.0};
- double native_fps()const{
+ double known_native_fps()const{
   if(host_cel)return 16777216.0/280896.0;
   const double h=host_target_fps.load(std::memory_order_relaxed);
   if(h>=15.0&&h<=240.0)return h;
@@ -250,7 +250,17 @@ struct SettingsMenu {
    if(const char* e=std::getenv(k);e&&*e){const double v=std::atof(e);if(v>=15.0&&v<=240.0)return v;}}
   const std::string id=game_id_text();
   if(id=="GZEE70")return 30.0;
-  return 60.0;
+  return 0.0;
+ }
+ double native_fps()const{
+  const double k=known_native_fps();
+  return k>0.0?k:60.0;
+ }
+ double hud_target_fps()const{
+  const double base=known_native_fps();
+  if(base<=0.0)return 0.0;
+  if(!host_cel&&look!=Look::Classic&&base<45.0&&settings.get("frame_rate",0)==1)return 60.0;
+  return base;
  }
  double target_fps()const{
   const double base=native_fps();

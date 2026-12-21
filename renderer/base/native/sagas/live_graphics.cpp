@@ -572,7 +572,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  // The host reports the game CPU thread's headroom; the renderer threads'
  // loads give theirs. The maximum speed is the slowest stage's.
  s::HudMetrics metrics(){
-  s::HudMetrics m;m.fps=shown_fps;m.target_fps=menu.target_fps();m.vi_rate=present_hz;
+  s::HudMetrics m;m.fps=shown_fps;m.target_fps=menu.hud_target_fps();m.vi_rate=present_hz;
   const double rate=game_speed.load();
   m.speed_reported=rate>=0;m.speed=std::max(0.0,rate);
   {const double hfps=game_fps.load();if(!fast_forward&&controls.speed==1.0&&m.speed>0.0&&m.speed<0.85&&hfps>0.0&&m.fps>hfps*1.25)m.fps=hfps;}
@@ -3679,7 +3679,7 @@ extern "C" void sagas_gx_graphics_frame_count(void* opaque,unsigned long long co
 
 extern "C" void sagas_gx_graphics_max_speed(void* opaque,double speed){if(std::isfinite(speed)&&speed>=0)static_cast<Live*>(opaque)->max_speed=speed;}
 extern "C" void sagas_gx_graphics_target_fps(void* opaque,double fps){
- if(!opaque||!std::isfinite(fps)||fps<15.0||fps>240.0)return;
+ if(!opaque||!std::isfinite(fps)||(fps!=0.0&&(fps<15.0||fps>240.0)))return;
  auto& m=static_cast<Live*>(opaque)->menu;
  m.host_target_fps.store(fps,std::memory_order_relaxed);
  m.apply_frame_rate();
