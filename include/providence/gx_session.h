@@ -148,6 +148,7 @@ unsigned long sagas_gx_state_save(void* opaque, void* out, unsigned long cap);
 void sagas_gx_audio_push(void* opaque, int channel, const unsigned char* be_rl, unsigned frames, unsigned rate,
                          unsigned volume_l, unsigned volume_r);
 int sagas_gx_audio_queued_ms(int channel, unsigned rate);
+int sagas_gx_audio_ratio(int channel, float ratio); /* play a channel a hair faster (> 1) or slower, at most 2 %, to keep its queue level; 1 = taken */
 void sagas_gx_set_texture_pack(void* g, const char* dir);
 void sagas_gx_set_movie_pack(void* g, const char* dir);
 void sagas_gx_movie_prepare(void* g, const char* name);

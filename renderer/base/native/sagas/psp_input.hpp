@@ -137,6 +137,11 @@ inline constexpr int kLeftTriggerMacro=kMacroDragonDash,kRightTriggerMacro=kMacr
 // Right stick (SDL axes 2,3) goes through analog_to_dir() and kRightStickMacro.
 // Left stick (axes 0,1) is the PSP nub, 16-bit -> -127..127.
 inline int stick_axis_to_127(int v16){const int v=int((std::int64_t(v16)*127)/32767);return std::clamp(v,-127,127);} // integer maths: same on every platform
+// The window a PSP game opens in: its 480x272 picture times the largest whole number that leaves room around it on the screen (four fifths of
+// it), at least twice its size where that fits at all. 0: the screen is too small, the usual window stays.
+inline constexpr int window_scale(int screen_w,int screen_h){
+ int k=2;if(screen_w<480*k||screen_h<272*k)return 0;
+ while(480*(k+1)*5<=screen_w*4&&272*(k+1)*5<=screen_h*4)k++;return k;}
 struct KeyBinding {int scancode;std::uint32_t psp;int macro;};
 // SDL3 scancodes: G=10 H=11 A=4 D=7 S=22 W=26 I=12 J=13 K=14 L=15 U=24 O=18 Q=20 E=8 F=9 R=21 V=25
 // RETURN=40 BACKSPACE=42 RSHIFT=229 TAB=43 SPACE=44 arrows RIGHT=79 LEFT=80 DOWN=81 UP=82 Z=29 X=27 C=6

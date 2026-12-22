@@ -6,6 +6,7 @@ EXPORTS
   nimbus_gx_api
   sagas_gx_audio_push
   sagas_gx_audio_queued_ms
+  sagas_gx_audio_ratio
   sagas_gx_efb_peek_z
   sagas_gx_graphics_attach_ram
   sagas_gx_graphics_close
@@ -61,6 +62,7 @@ EXPORTS
   nimbus_psp_graphics_pack_failed
   nimbus_psp_graphics_text_language
   nimbus_psp_graphics_pad_field
+  nimbus_psp_graphics_typing
   nimbus_psp_graphics_race
   nimbus_psp_graphics_race_info
   sagas_gx_psp_wait_rendered

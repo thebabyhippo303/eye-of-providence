@@ -10,6 +10,7 @@
 #include "local2.hpp"   // 2.2 LOCALPLAY: which pad this window reads in a two-console LOCAL 2 PLAYERS session
 #include "psp_local2_view.hpp"   // 2.2 LOCALPLAY: console 2 of a ONE-WINDOW LOCAL 2 PLAYERS session (Android): its picture and pad in this window
 #include "psp_input.hpp"   // HOST-APPLY: psp::Engine / desktop_feed (android_touch.hpp includes it on Android only)
+#include "psp_typing.hpp"   // typing on a real keyboard into the PSP's name fields
 #include <SDL3/SDL_init.h>
 namespace aurora::input { SDL_JoystickID add_controller(SDL_JoystickID which) noexcept; }
 // OUTLINE default: full internal resolution on desktop; 2x on Android (RP5 on screen 2026-11-06: ink mask 4x 65 fps, 2x 92, off 98)
@@ -87,6 +88,17 @@ namespace aurora::input { SDL_JoystickID add_controller(SDL_JoystickID which) no
   std::mutex psp_in_mutex; s::psp::Engine psp_in_engine; s::psp::DesktopState psp_in_state; std::atomic<bool> psp_in_seen{false}; \
   s::psp::Engine psp_in_engine2; s::psp::DesktopState psp_in_state2; /* 2.2 LOCALPLAY: player 2 of a one-window LOCAL 2 PLAYERS session (console 2, psp2_view) */ \
   s::psp::Engine& psp_engine() { NIMBUS_PSP_ENGINE_RETURN } \
+  s::psp::Typing psp_typing; bool psp_text_on = false;   /* nimbus_psp_graphics_typing(): an open name field of the PSP takes the keyboard */ \
+  void psp_text_tick() { /* the window system sends text only while it is asked to; Android's own keyboard is never brought up for it */ \
+    SDL_Window* const win = aurora::window::get_sdl_window(); if (!win) return; \
+    const bool want = psp_typing.open() && !menu.open && NIMBUS_PSP_HAS_KEYBOARD; \
+    if (want && !SDL_TextInputActive(win)) { int w = 0, h = 0; SDL_GetWindowSize(win, &w, &h); const SDL_Rect field{w / 20, h / 8, w * 9 / 10, h / 5}; \
+      SDL_SetTextInputArea(win, &field, 0); psp_text_on = SDL_StartTextInput(win); } \
+    else if (!want && psp_text_on) { psp_text_on = false; SDL_StopTextInput(win); } } \
+  bool psp_typing_event(const AuroraEvent& e) { /* true: the key was typed, nothing else may act on it */ \
+    if (menu.open || e.type != AURORA_SDL_EVENT) return false; \
+    if (e.sdl.type == SDL_EVENT_TEXT_INPUT) psp_typing.text(e.sdl.text.text); \
+    return (e.sdl.type == SDL_EVENT_KEY_DOWN || e.sdl.type == SDL_EVENT_KEY_UP) && psp_typing.key(int(e.sdl.key.scancode), e.sdl.type == SDL_EVENT_KEY_DOWN, e.sdl.key.repeat); } \
   void psp2_pad(std::uint8_t out[8]) { std::lock_guard<std::mutex> lock(psp_in_mutex); if (!psp_in_seen) return; const s::psp::Pad p = psp_in_engine2.next_field(); std::memcpy(out, &p, sizeof p); } \
   void psp_poll(bool menu_open) { \
     std::uint32_t down = 0, down2 = 0; int axis[6] = {0, 0, 0, 0, 0, 0}, axis2[6] = {0, 0, 0, 0, 0, 0}; bool have_pad = false, have_pad2 = false; int count = 0; SDL_JoystickID* ids = SDL_GetGamepads(&count); \
@@ -108,6 +120,7 @@ namespace aurora::input { SDL_JoystickID add_controller(SDL_JoystickID which) no
     const bool use_keys2 = view && !NIMBUS_PSP_TOUCH_IS_PLAYER1 && count == 1; \
     if (ks && use_keys) for (int i = 0; i < nk && i < 512; i++) keys[i] = ks[i]; \
     if (ks && use_keys2) for (int i = 0; i < nk && i < 512; i++) keys2[i] = ks[i]; \
+    psp_text_tick(); psp_typing.filter(use_keys2 ? keys2 : keys); /* what is typed presses no buttons */ \
     std::lock_guard<std::mutex> lock(psp_in_mutex); \
     psp_engine().set_nav(menu.settings.get("psp_stick_nav", 1) != 0); /* TOUCH17: ask the host to turn the stick into D-pad presses outside fights (touch + every pad, all platforms) */ \
     if (view) psp_in_engine2.set_nav(menu.settings.get("psp_stick_nav", 1) != 0); \
@@ -118,11 +131,14 @@ namespace aurora::input { SDL_JoystickID add_controller(SDL_JoystickID which) no
 #if defined(__ANDROID__)
 #define NIMBUS_PSP_ENGINE_RETURN return touch.pspin;
 #define NIMBUS_PSP_TOUCH_IS_PLAYER1 true
+#define NIMBUS_PSP_HAS_KEYBOARD SDL_HasKeyboard()
 #else
 #define NIMBUS_PSP_ENGINE_RETURN return psp_in_engine;
 #define NIMBUS_PSP_TOUCH_IS_PLAYER1 false
+#define NIMBUS_PSP_HAS_KEYBOARD true
 #endif
 #define NIMBUS_PSP_POLL(menu_open) psp_poll(menu_open);
+#define NIMBUS_PSP_TYPING_EVENT(event) else if (psp_typing_event(event)) continue;
 #define NIMBUS_PSP_TOUCH_SAMPLE(expr) { std::lock_guard<std::mutex> lock(psp_in_mutex); expr; }
 // Decode thread: forward a PSP marker as a GX job (before the GBA branch, same ordering rules).
 #define NIMBUS_PSP_DECODE_BRANCH \
@@ -150,6 +166,7 @@ namespace aurora::input { SDL_JoystickID add_controller(SDL_JoystickID which) no
 #define NIMBUS_PSP_LIVE_MEMBERS
 #define NIMBUS_PSP_LIVE_INPUT_MEMBERS
 #define NIMBUS_PSP_POLL(menu_open)
+#define NIMBUS_PSP_TYPING_EVENT(event)
 #define NIMBUS_PSP_TOUCH_SAMPLE(expr) expr;
 #define NIMBUS_PSP_DECODE_BRANCH
 #define NIMBUS_PSP_GX_BRANCH

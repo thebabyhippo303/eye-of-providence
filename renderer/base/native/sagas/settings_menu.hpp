@@ -352,7 +352,7 @@ struct SettingsMenu {
  // reads for the running game is not shown; its key stays in settings.ini untouched.
  NetplayView netplay;  // Nimbus Netplay: stats from the host (live_graphics metrics()), the Online page
  int page=0;
- bool psp_game()const{return (input::game_flags(game_id_text().c_str())&input::kGamePsp)!=0;} // 1.9 INPUT: the PSP host sets NIMBUS_GAME_ID, it never fills the 8-byte game_id. 2.0 GS B0: exact id table (input_map.hpp), no "ULUS" prefix
+ bool psp_game()const{return input_system()==input::System::PSP;} // 1.9 INPUT: the PSP host sets NIMBUS_GAME_ID, it never fills the 8-byte game_id. 2.0 GS B0: exact id table (input_map.hpp), no "ULUS" prefix
  // 1.9 INPUT: which console's buttons this game has (the host sets NIMBUS_GAME_ID; GameCube hosts only fill controls->game_id).
  std::string game_id_text()const{if(const char* e=std::getenv("NIMBUS_GAME_ID");e&&*e)return e;return controls?std::string(controls->game_id,strnlen(controls->game_id,sizeof controls->game_id)):std::string();}
  input::System input_system()const{return input::system_of(game_id_text().c_str());}
@@ -891,8 +891,9 @@ struct SettingsMenu {
  void page_controls(){
   using namespace nui;const auto s=sys();
   if(S().touch)touch_section();   // Android (and desktop stills with NIMBUS_UI_TOUCH=1): the on-screen controls
-  head("CONTROLLER");
-  if(psp_game()&&(input::game_flags(game_id_text().c_str())&input::kGamePspTouch))check("Stick also moves through menus","psp_stick_nav",1,"The game's own menus read only the D-pad; play is never affected",kIcPad);   // the host's per-game table (nimbushost_psp_nav.h) has the three PSP fighters
+  const bool stick_nav=psp_game()&&(input::game_flags(game_id_text().c_str())&input::kGamePspTouch);
+  if(!psp_game()||stick_nav)head("CONTROLLER");
+  if(stick_nav)check("Stick also moves through menus","psp_stick_nav",1,"The game's own menus read only the D-pad; play is never affected",kIcPad);   // the host's per-game table (nimbushost_psp_nav.h) has the three PSP fighters
   poll_controller_binding();
   if(psp_game()){psp_controls_table();return;}   // the PSP path reads its own table (psp_input.hpp), not the GameCube-shaped PAD rows
   {const int np=port_count();if(ctl_port>=np)ctl_port=0;static const char* const pn[4]={"1","2","3","4"};
@@ -1009,6 +1010,9 @@ struct SettingsMenu {
  // The PSP rebinding table: every game button and macro, keyboard and controller. Defaults = the documented CONTROLS.md layout.
  psp::Bindings psp_b;int psp_rev=-1;
  const psp::Bindings& psp_bindings(){if(psp_rev==input_rev)return psp_b;psp_rev=input_rev;psp_b=psp::Bindings{};
+  // The shortcuts are the moves of the games they were made for (input_map.hpp's table). In any other PSP game they would press its buttons by
+  // surprise: there they start without a key or button, and each can be given one on this page.
+  if(!input::game_flags(game_id_text().c_str()))for(std::size_t i=0;i<psp::kActions.size();i++)if(psp::kActions[i].macro>=0){psp_b.key[i]=0;psp_b.pad[i]=-1;}
   for(std::size_t i=0;i<psp::kActions.size();i++){const std::string id=psp::kActions[i].id;
    if(const auto it=settings.values.find("pspmap:key:"+id);it!=settings.values.end()){const SDL_Scancode sc=SDL_GetScancodeFromName(it->second.c_str());psp_b.key[i]=sc==SDL_SCANCODE_UNKNOWN?0:int(sc);}
    if(settings.values.count("pspmap:pad:"+id))psp_b.pad[i]=settings.get("pspmap:pad:"+id,-1);}

@@ -4,6 +4,6 @@
   global: eop_*; nimbus_ge_frame_validate; sagas_gx_*; nimbus_gx_api; nimbus_agb_graphics_scene;
  nimbus_agb_graphics_scene2; nimbus_agb_graphics_scene3; nimbus_agb_graphics_scene4; nimbus_agb_assets_open; nimbus_agb_assets_close; nimbus_agb_assets_error; nimbus_agb_assets_cached_bytes; nimbus_agb_assets_resolve; nimbus_agb_assets_tiers; nimbus_agb_assets_set_tier; nimbus_agb_assets_scale;
   nimbus_psp_graphics_frame; nimbus_psp_graphics_set_texture_resolver;
-  nimbus_psp_graphics_grab_arm; nimbus_psp_graphics_grab_arm_field; nimbus_psp_graphics_grab_get; nimbus_psp_graphics_info; nimbus_psp_graphics_pack_failed; nimbus_psp_graphics_text_language; nimbus_psp_graphics_pad_field; nimbus_psp_graphics_race; nimbus_psp_graphics_race_info; nimbus_psp_graphics_movie;
+  nimbus_psp_graphics_grab_arm; nimbus_psp_graphics_grab_arm_field; nimbus_psp_graphics_grab_get; nimbus_psp_graphics_info; nimbus_psp_graphics_pack_failed; nimbus_psp_graphics_text_language; nimbus_psp_graphics_pad_field; nimbus_psp_graphics_typing; nimbus_psp_graphics_race; nimbus_psp_graphics_race_info; nimbus_psp_graphics_movie;
   local: *;
 };

@@ -2334,6 +2334,11 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   if(const char* res=std::getenv("SAGAS_RESOURCES");res&&*res)c.resourcesPath=res;
   else if(const char* man=std::getenv("NIMBUS_PIPELINE_MANIFEST");man&&*man)c.resourcesPath=man;   // 2.0 GS B3: the game's manifest folder holds the aurora seed (initial_pipeline_cache.db), gecore.bin and gscore.bin
   c.userPath=user.c_str();c.cachePath=cache.c_str();c.desiredBackend=BACKEND_VULKAN;if(backend=="gl"||backend=="gles")std::fprintf(stderr,"Eye of Providence: requested %s, using the Vulkan backend\n",backend.c_str());   /* AOT: "d3d12" is no longer a backend (refused). 2.0: neither is OpenGL / OpenGL ES */c.msaa=1;c.maxTextureAnisotropy=1;c.windowWidth=640;c.windowHeight=480;c.windowPosX=-1;c.windowPosY=-1;{const char* w=std::getenv("SAGAS_WINDOW");unsigned ww=0,wh=0;int wx=-1,wy=-1;if(w&&std::sscanf(w,"%ux%u+%d+%d",&ww,&wh,&wx,&wy)>=2&&ww>=160&&wh>=120){c.windowWidth=ww;c.windowHeight=wh;if(wx>=0&&wy>=0){c.windowPosX=wx;c.windowPosY=wy;}}}c.logLevel=LOG_INFO;c.pauseOnFocusLost=kPauseOnFocusLost;c.vsync=false;
+#if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE && !defined(__ANDROID__)
+  if(!std::getenv("SAGAS_WINDOW")&&s::input::system_of(std::getenv("NIMBUS_GAME_ID"))==s::input::System::PSP&&SDL_InitSubSystem(SDL_INIT_VIDEO)){   // a PSP picture is wide and small: not the GameCube's 640x480
+   SDL_Rect r{};if(SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(),&r))if(const int k=s::psp::window_scale(r.w,r.h)){c.windowWidth=unsigned(480*k);c.windowHeight=unsigned(272*k);}
+   SDL_QuitSubSystem(SDL_INIT_VIDEO);}
+#endif
   if(s::local2_mode()){c.allowJoystickBackgroundEvents=true;   // 2.2 LOCALPLAY: both players' pads reach the game whichever window has focus (LOCAL 2 PLAYERS only)
 #if !defined(__ANDROID__)
    if(const char* w=std::getenv("SAGAS_WINDOW");w&&!std::strncmp(w,"split:",6)&&s::local2_player()){   // two-console session: window 1 left half, window 2 right half
@@ -2423,6 +2428,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
      else if(menu.end_on&&event->type==AURORA_SDL_EVENT&&((event->sdl.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN&&(event->sdl.gbutton.button==SDL_GAMEPAD_BUTTON_SOUTH||event->sdl.gbutton.button==SDL_GAMEPAD_BUTTON_EAST||event->sdl.gbutton.button==SDL_GAMEPAD_BUTTON_START))||
              (event->sdl.type==SDL_EVENT_KEY_DOWN&&!event->sdl.key.repeat&&(event->sdl.key.key==SDLK_RETURN||event->sdl.key.key==SDLK_KP_ENTER||event->sdl.key.key==SDLK_ESCAPE||event->sdl.key.key==SDLK_SPACE)))){menu.end_ok=true;continue;}   // 2.2 MENU: OK on the session-end card
      else if(event->type==AURORA_SDL_EVENT&&(event->sdl.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN||event->sdl.type==SDL_EVENT_GAMEPAD_BUTTON_UP)){handle_pad_button(event->sdl.gbutton);continue;}
+     NIMBUS_PSP_TYPING_EVENT(*event)
      else if(event->type==AURORA_SDL_EVENT&&(event->sdl.type==SDL_EVENT_KEY_DOWN||event->sdl.type==SDL_EVENT_KEY_UP)&&!event->sdl.key.repeat&&handle_key(event->sdl.key))continue;
      else if(event->type==AURORA_SDL_EVENT&&event->sdl.type==SDL_EVENT_KEY_DOWN&&!event->sdl.key.repeat){auto cb=hotkey_cb.load();if(cb)cb(hotkey_user,int(event->sdl.key.key),int(event->sdl.key.mod));}}
     NIMBUS_BG_PROBE(bg_probe.c=BgProbe::cpu_ms());
@@ -3731,6 +3737,7 @@ struct AudioOut{
  std::mutex m;SDL_AudioStream* stream[2]{};unsigned rate[2]{};bool failed=false;
  bool bg=false;unsigned fade_pos[2]{},fade_len[2]{};   // 2.2 MENU (pause and resume rules 1 and 3): in the background; the fade-in after a return
  std::vector<std::int16_t> pcm;  // conversion buffer, guarded by m
+ float ratio[2]{1.f,1.f};        // sagas_gx_audio_ratio
  std::chrono::steady_clock::time_point retry_at[2]{};   // a device that would not open again after a return: tried again once a second (the first open failing still ends audio)
  SDL_AudioStream* get(int ch,unsigned hz){
   if(failed||bg)return nullptr;   // in the background no device is opened (see background())
@@ -3741,6 +3748,7 @@ struct AudioOut{
   const SDL_AudioSpec spec{SDL_AUDIO_S16LE,2,int(hz)};
   stream[ch]=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,nullptr,nullptr);
   if(!stream[ch]){std::fprintf(stderr,"SAGAS audio: %s\n",SDL_GetError());if(rate[ch]&&rate[ch]==hz){retry_at[ch]=std::chrono::steady_clock::now()+std::chrono::seconds(1);return nullptr;}failed=true;return nullptr;}
+  if(ratio[ch]!=1.f)SDL_SetAudioStreamFrequencyRatio(stream[ch],ratio[ch]);
   rate[ch]=hz;SDL_ResumeAudioStreamDevice(stream[ch]);return stream[ch];
  }
  // Background (2.2 MENU, pause and resume rule 1, d50 device slot): the sink's device streams are CLOSED. Pausing them was not enough: SDL3 pauses
@@ -3762,6 +3770,12 @@ void sagas_audio_set_background(bool on){audio_out().background(on);}
 extern "C" int sagas_gx_audio_queued_ms(int channel,unsigned rate){
  if(channel<0||channel>1||!rate)return -1;auto& a=audio_out();std::lock_guard lock(a.m);if(a.bg)return -1;SDL_AudioStream* s=a.get(channel,rate);if(!s)return -1;   // in the background: unknown (no device is open)
  const int q=SDL_GetAudioStreamQueued(s);return q<0?-1:int((long long)q*1000/(long long)(rate*4u));}
+// A sound card never runs at exactly the game's speed. A host that watches the queue can play a channel a hair faster or slower (1 = as
+// pushed, at most 2 % either way), so the queue neither runs dry nor grows. Returns 1 when the ratio was taken.
+extern "C" int sagas_gx_audio_ratio(int channel,float ratio){
+ if(channel<0||channel>1||!(ratio>=.98f&&ratio<=1.02f))return 0;auto& a=audio_out();std::lock_guard lock(a.m);
+ if(a.ratio[channel]==ratio)return 1;a.ratio[channel]=ratio;
+ return !a.stream[channel]||SDL_SetAudioStreamFrequencyRatio(a.stream[channel],ratio)?1:0;}
 extern "C" void sagas_gx_audio_push(void* opaque,int channel,const unsigned char* be_rl,unsigned frames,unsigned rate,unsigned volume_l,unsigned volume_r){
  (void)opaque;if(!frames||channel<0||channel>1)return;
  static const bool off=std::getenv("SAGAS_AUDIO")&&std::string(std::getenv("SAGAS_AUDIO"))=="0";if(off)return;
@@ -3820,6 +3834,11 @@ extern "C" __attribute__((visibility("default"))) int nimbus_psp_graphics_pad_fi
  std::lock_guard<std::mutex> lock(l->psp_in_mutex);const s::psp::Pad p=l->psp_engine().next_field();std::memcpy(out,&p,sizeof p);
  {static std::uint32_t last_in=0xFFFFFFFFu;if(s::input::input_log()&&p.buttons!=last_in){std::fprintf(stderr,"[input] psp pad bits 0x%04x\n",p.buttons);last_in=p.buttons;}}return 1;
 }
+// Typing on a real keyboard into a name field of the PSP (psp_typing.hpp). Call once per emulated field; `open`: such a field is open now. Returns how many
+// UTF-16 code units were typed since the last call (8 = Backspace, 13 = Enter), at most `cap`; the rest waits. While a field is open the keyboard types
+// and presses no PSP buttons, except that the arrow keys still move the PSP's own keyboard.
+extern "C" __attribute__((visibility("default"))) int nimbus_psp_graphics_typing(void* opaque,int open,std::uint16_t* out,unsigned cap){
+ return opaque?int(static_cast<Live*>(opaque)->psp_typing.exchange(open!=0,out,cap)):0;}
 // 2.0 TOUCH (CAM's host hook, nimbushost_psp_gfx.h): the race metrics of the frame the host is about to hand over. Read only; never in a state or digest.
 extern "C" __attribute__((visibility("default"))) void nimbus_psp_graphics_race(void* opaque,unsigned long long frame_seq,float kmh,int driving,float top_kmh,int flags){
  if(!opaque)return;auto* l=static_cast<Live*>(opaque);(void)frame_seq;

@@ -371,7 +371,7 @@ struct AndroidTouch {
   return x>=0.f&&x<=right&&y>=top&&y<=1.f;}
  void set_profile_for_game(const char* id){
   profile=0;
-  if(id&&id[0]){if(!std::strncmp(id,"GZE",3))profile=1;else if(!std::strncmp(id,"AZJ",3))profile=2;else if(!std::strncmp(id,"BDB",3))profile=3;else if(input::game_flags(id)&input::kGameRaceTouch)profile=kRaceProfile;else if(input::game_flags(id)&input::kGamePspTouch)profile=kPspProfile;} // Touch profile for PSP fighters. The positions are user-configurable.
+  if(id&&id[0]){if(!std::strncmp(id,"GZE",3))profile=1;else if(!std::strncmp(id,"AZJ",3))profile=2;else if(!std::strncmp(id,"BDB",3))profile=3;else if(input::game_flags(id)&input::kGameRaceTouch)profile=kRaceProfile;else if((input::game_flags(id)&input::kGamePspTouch)||input::system_of(id)==input::System::PSP)profile=kPspProfile;} // Touch profile for PSP fighters. The positions are user-configurable.
   pspTT=!id||!std::strncmp(id,"ULUS10537",9)||!is_psp(); // PSP games other than Tag Team (Shin Budokai, Another Road) hide the Tag Team macro buttons
   for(int i=0;i<kSlots;i++)controls[i].name=(is_race()&&kRaceNames[i])?kRaceNames[i]:kBaseNames[i]; // racing labels its slots (Controls page, editor)
   ps2Trigger=(id&&!std::strncmp(id,"SLUS21442",9))||(input::game_flags(id)&input::kGamePs2Triggers)!=0;   /* 2.1 GS: a later game is a table flag (input_map.hpp kGamePs2Triggers: Budokai Tenkaichi 3); Super DBZ's own test is left as it was (pinned by the release gate) */if(!is_race()){controls[13].name=ps2Trigger?"L2":"DDS";controls[14].name=ps2Trigger?"R2":"TPT";}

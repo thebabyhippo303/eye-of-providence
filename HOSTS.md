@@ -79,6 +79,10 @@ Start each list with `eop_psp_producer_list`. A stall stops before the next comm
 
 When a field contains no new GE commands and repeats the same display address, stride and format, the PSP producer sets `NGE_FRAME_REPEAT`. The display record and current field number are still available. Hosts that retain their previously presented picture may reuse it on those fields. Change the display address, stride or format and the producer will request a fresh presentation. The first display after a reset also requests a fresh presentation. If you use the in-tree decoder directly, enable `NgeOptions.repeat_display` and call `nge_dec_invalidate_mem` when replacing the consumer or restoring memory.
 
+A game can copy part of a render target into main memory or free video memory and use it from there: a screen corner put aside, the picture behind a menu, a tiny version of the screen laid over it as a glow. Guest memory never receives those pixels. The producer marks a texture (`NGE_TEX_COPY_HINT`) or a transfer (`NGE_TRANSFER_FROM_COPY`) while its memory still holds exactly what such a copy wrote, and the renderer then uses the picture it kept.
+
+A host that opens the window for a PSP game sets `EOP_CONSOLE=psp` first. The menu then lists the PSP's buttons and the window opens in the shape of its picture. While the game's on-screen keyboard is up, call `nimbus_psp_graphics_typing(session, 1, units, capacity)` once per field to receive what the player types as UTF-16 code units, with 8 for Backspace and 13 for Enter. Pass 0 once it is closed.
+
 The PSP offscreen reader reuses a per-context staging buffer after a successful unmap. `eop_read_rgba8` writes opaque pixels directly into the supplied destination, which can be unaligned. Keep a buffer sized to the returned dimensions across calls. The renderer's internal GE target reads still preserve alpha.
 
 ## GBA
