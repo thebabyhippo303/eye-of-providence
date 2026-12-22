@@ -5,6 +5,7 @@
 #include "nimbus_ge_texdec.h"  // 2.0 GS B3: nge_tex_hash_texels for the NPOT scene
 #include "gecore_scenes.hpp"
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include "gecap.h"

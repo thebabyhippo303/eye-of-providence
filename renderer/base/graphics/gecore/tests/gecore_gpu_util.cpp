@@ -4,12 +4,22 @@
 #include "gecore_gpu_util.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include "gecap.h"
 #include <fstream>
 #include <iterator>
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+// Dawn loads vulkan-1.dll by directory + name: without a directory Windows refuses it (error 87). The live renderer hands it the system
+// directory (graphics/aurora/lib/webgpu/gpu.cpp), and this does the same. A plain copy of the descriptor's layout, because Dawn's own
+// type has a constructor of another compiler.
+struct DawnInstancePaths { WGPUChainedStruct chain; uint32_t count; const char* const* paths; void* platform; uint32_t validation; bool capture; WGPULoggingCallbackInfo logging; };
+static_assert(sizeof(DawnInstancePaths) == 80 && offsetof(DawnInstancePaths, paths) == 24 && offsetof(DawnInstancePaths, validation) == 40, "Dawn's instance descriptor changed");
+#endif
 
 // GECORE_CACHE_DIR=<dir>: Dawn's blob cache (driver pipeline caches) kept as one file per key in <dir>, so a second run starts warm
 // (the renderer library keeps the same blobs in its SQLite cache). Used by gecore_boot for the cold / warm boot times.
@@ -34,7 +44,13 @@ static std::string lower(std::string s) { for (auto& c : s) c = char(std::tolowe
 bool gpu_open(GpuCtx& ctx) {
   const char* be = std::getenv("GECORE_BACKEND"); const std::string want = be ? lower(be) : "vulkan";
   const wgpu::InstanceFeatureName feature = wgpu::InstanceFeatureName::TimedWaitAny;
-  const wgpu::InstanceDescriptor id{.requiredFeatureCount = 1, .requiredFeatures = &feature};
+  wgpu::InstanceDescriptor id{.requiredFeatureCount = 1, .requiredFeatures = &feature};
+#if defined(_WIN32)
+  char dir[MAX_PATH]; const UINT len = GetSystemDirectoryA(dir, MAX_PATH);
+  const std::string system_dir = len && len < MAX_PATH ? std::string(dir, len) + "\\" : std::string(); const char* const paths[] = {system_dir.c_str()};
+  DawnInstancePaths native{}; native.chain.sType = WGPUSType_DawnInstanceDescriptor; native.count = 1; native.paths = paths; native.validation = 2;   // 2: no backend validation
+  if (!system_dir.empty()) id.nextInChain = reinterpret_cast<const wgpu::ChainedStruct*>(&native);
+#endif
   ctx.instance = wgpu::CreateInstance(&id);
   if (!ctx.instance) { std::fprintf(stderr, "gecore: no WebGPU instance\n"); return false; }
   const wgpu::BackendType bt = want == "null" ? wgpu::BackendType::Null : want == "gl" ? wgpu::BackendType::OpenGL : wgpu::BackendType::Vulkan;
