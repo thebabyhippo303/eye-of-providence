@@ -1,7 +1,7 @@
 {
   "status": "SOURCE AUDIT ONLY. No shader folding or coverage pass claimed. Any source hash change requires renewed selector review.",
   "sources": {
-    "ge_shader.hpp": "d6fa855cd056c02b435ecc89bf5564cfde09ee86547ba5581da6ee952b1f1d75",
+    "ge_shader.hpp": "3e218297712ca1163f54a86b6bd8545f300ee115afbd09ab01351d27c08ee339",
     "ge_look_wgsl.hpp": "b8af3638c534d13a4a1418034ebae5252e344bb10c04909eb0f7496c65414c9c"
   },
   "shape_words": 32,
@@ -160,8 +160,9 @@
       "contract": "sign bits are draw word18/wrap; magnitude remains numeric",
       "lines": [
         84,
-        238,
-        247
+        242,
+        251,
+        260
       ]
     },
     {
@@ -218,8 +219,8 @@
       "lines": [
         99,
         101,
-        182,
-        182
+        183,
+        183
       ]
     },
     {
@@ -296,7 +297,7 @@
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
         128,
-        156
+        157
       ]
     },
     {
@@ -306,12 +307,12 @@
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
         129,
-        156
+        157
       ]
     },
     {
       "file": "ge_shader.hpp",
-      "access": "u.texinfo.zw",
+      "access": "u.texinfo.zwzw",
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
@@ -320,12 +321,21 @@
     },
     {
       "file": "ge_shader.hpp",
+      "access": "u.texinfo.zw",
+      "classification": "numeric",
+      "contract": "per-draw numeric/data value; preserve current math",
+      "lines": [
+        133
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
       "access": "u.bones",
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        142,
-        143
+        143,
+        144
       ]
     },
     {
@@ -334,8 +344,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        147,
-        148
+        148,
+        149
       ]
     },
     {
@@ -344,7 +354,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        150
+        151
       ]
     },
     {
@@ -353,7 +363,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        151
+        152
       ]
     },
     {
@@ -362,7 +372,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        153
+        154
       ]
     },
     {
@@ -371,7 +381,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        153
+        154
       ]
     },
     {
@@ -380,7 +390,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        153
+        154
       ]
     },
     {
@@ -389,7 +399,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        154
+        155
       ]
     },
     {
@@ -398,7 +408,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        154
+        155
       ]
     },
     {
@@ -407,7 +417,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        154
+        155
       ]
     },
     {
@@ -416,7 +426,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        155
+        156
       ]
     },
     {
@@ -425,7 +435,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        155
+        156
       ]
     },
     {
@@ -434,7 +444,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        160
+        161
       ]
     },
     {
@@ -443,7 +453,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        160
+        161
       ]
     },
     {
@@ -452,9 +462,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        170,
-        179,
-        179
+        171,
+        180,
+        180
       ]
     },
     {
@@ -463,8 +473,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        172,
-        180
+        173,
+        181
       ]
     },
     {
@@ -473,7 +483,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        172
+        173
       ]
     },
     {
@@ -482,7 +492,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        186
+        187
       ]
     },
     {
@@ -491,7 +501,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        186
+        187
       ]
     },
     {
@@ -500,7 +510,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        209
+        210
       ]
     },
     {
@@ -509,7 +519,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        209
+        210
       ]
     },
     {
@@ -518,8 +528,19 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        238,
-        247
+        241,
+        251,
+        260
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "u.extra.y",
+      "classification": "numeric",
+      "contract": "the scale; in shade() also a run-time test (finer than 1x) before inside_piece(), folded in no row",
+      "lines": [
+        248,
+        314
       ]
     },
     {
@@ -528,10 +549,10 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        241,
-        241,
-        248,
-        249
+        254,
+        254,
+        261,
+        262
       ]
     },
     {
@@ -540,7 +561,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        263
+        276
       ]
     },
     {
@@ -549,7 +570,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        289
+        302
       ]
     },
     {
@@ -558,7 +579,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        291
+        304
       ]
     },
     {
@@ -567,7 +588,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        292
+        305
       ]
     },
     {
@@ -576,7 +597,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        295
+        308
       ]
     },
     {
@@ -585,7 +606,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        296
+        309
       ]
     },
     {
@@ -594,7 +615,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        298
+        311
       ]
     },
     {
@@ -603,16 +624,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        298
-      ]
-    },
-    {
-      "file": "ge_shader.hpp",
-      "access": "u.extra.y",
-      "classification": "numeric",
-      "contract": "per-draw numeric/data value; preserve current math",
-      "lines": [
-        301
+        311
       ]
     },
     {
@@ -621,7 +633,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        305
+        318
       ]
     },
     {
@@ -630,7 +642,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        307
+        320
       ]
     },
     {
@@ -639,9 +651,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        309,
-        354,
-        650
+        322,
+        367,
+        669
       ]
     },
     {
@@ -650,9 +662,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        317,
-        366,
-        658
+        330,
+        379,
+        677
       ]
     },
     {
@@ -661,9 +673,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        329,
-        329,
-        329
+        342,
+        342,
+        342
       ]
     },
     {
@@ -672,9 +684,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        335,
-        335,
-        335
+        348,
+        348,
+        348
       ]
     },
     {
@@ -683,7 +695,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        395
+        408,
+        417,
+        417
       ]
     },
     {
@@ -692,7 +706,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        395
+        408,
+        417
       ]
     },
     {
@@ -701,7 +716,7 @@
       "classification": "selector",
       "contract": "reinterpret targetPSM",
       "lines": [
-        438
+        452
       ]
     },
     {
@@ -710,7 +725,7 @@
       "classification": "selector",
       "contract": "reinterpret targetscale",
       "lines": [
-        439
+        453
       ]
     },
     {
@@ -719,7 +734,7 @@
       "classification": "selector",
       "contract": "reinterpret outscale",
       "lines": [
-        440
+        454
       ]
     },
     {
@@ -728,7 +743,7 @@
       "classification": "selector",
       "contract": "reinterpret scenescale/stroke enabled",
       "lines": [
-        441
+        455
       ]
     },
     {
@@ -737,7 +752,7 @@
       "classification": "selector",
       "contract": "reinterpret sourcePSM",
       "lines": [
-        442
+        456
       ]
     },
     {
@@ -746,7 +761,7 @@
       "classification": "selector",
       "contract": "reinterpret swizzle",
       "lines": [
-        443
+        457
       ]
     },
     {
@@ -755,7 +770,7 @@
       "classification": "selector",
       "contract": "reinterpret CLUTentrycount",
       "lines": [
-        444
+        458
       ]
     },
     {
@@ -764,7 +779,7 @@
       "classification": "selector",
       "contract": "reinterpret CLUTPSM",
       "lines": [
-        445
+        459
       ]
     },
     {
@@ -773,7 +788,7 @@
       "classification": "selector",
       "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
       "lines": [
-        446
+        460
       ]
     },
     {
@@ -782,7 +797,7 @@
       "classification": "selector",
       "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
       "lines": [
-        447
+        461
       ]
     },
     {
@@ -791,7 +806,7 @@
       "classification": "selector",
       "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
       "lines": [
-        448
+        462
       ]
     },
     {
@@ -800,7 +815,7 @@
       "classification": "selector",
       "contract": "reinterpret complete addressing/guest/aligned/stroke/ink word",
       "lines": [
-        449
+        463
       ]
     },
     {
@@ -809,8 +824,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        468,
-        517
+        482,
+        531
       ]
     },
     {
@@ -819,11 +834,11 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        470,
-        471,
-        518,
-        518,
-        519
+        484,
+        485,
+        532,
+        532,
+        533
       ]
     },
     {
@@ -832,10 +847,10 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        472,
-        472,
-        519,
-        519
+        486,
+        486,
+        533,
+        533
       ]
     },
     {
@@ -844,9 +859,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        473,
-        490,
-        520
+        487,
+        504,
+        534
       ]
     },
     {
@@ -855,9 +870,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        473,
-        490,
-        520
+        487,
+        504,
+        534
       ]
     },
     {
@@ -866,7 +881,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        490
+        504
       ]
     },
     {
@@ -875,7 +890,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        490
+        504
       ]
     },
     {
@@ -884,7 +899,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        491
+        505
       ]
     },
     {
@@ -893,9 +908,9 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        502,
-        528,
-        575
+        516,
+        542,
+        589
       ]
     },
     {
@@ -904,7 +919,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        509
+        523
       ]
     },
     {
@@ -913,7 +928,7 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        569
+        583
       ]
     },
     {
@@ -922,7 +937,7 @@
       "classification": "selector",
       "contract": "sync full bit/format exact family",
       "lines": [
-        612
+        626
       ]
     },
     {
@@ -931,7 +946,7 @@
       "classification": "selector",
       "contract": "sync full bit/format exact family",
       "lines": [
-        613
+        627
       ]
     },
     {
@@ -940,7 +955,16 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        635
+        649
+      ]
+    },
+    {
+      "file": "ge_shader.hpp",
+      "access": "b.r.z",
+      "classification": "selector",
+      "contract": "scale blit of a kept copy: the middle of each new pixel; read at run time, its program has no rows",
+      "lines": [
+        650
       ]
     },
     {
@@ -949,7 +973,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        636
+        651,
+        655
       ]
     },
     {
@@ -958,7 +983,8 @@
       "classification": "numeric",
       "contract": "per-draw numeric/data value; preserve current math",
       "lines": [
-        636
+        651,
+        655
       ]
     },
     {
@@ -1251,197 +1277,217 @@
     },
     {
       "file": "ge_shader.hpp",
-      "line": 172,
+      "line": 173,
       "code": "if (m == 0u && pm != 0u) { uvq = vec3f(t.x * u.texinfo.z, t.y * u.texinfo.w, uvq.z); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 179,
+      "line": 180,
       "code": "else if (pb == 242u) { uvq = vec3f(u.texm[3].x / 4.0, u.texm[3].y / 4.0, 1.0); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 180,
+      "line": 181,
       "code": "else if (pb == 239u) { uvq = vec3f(f32(pm) / 4.0, u.texinfo.z * 64.0 * 0.5, 1.0); } }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 209,
+      "line": 210,
       "code": "let row = select(u.rmw2.w, u.rmw2.z, (px.y & 3u) < 2u) >> (((px.y & 1u) * 16u) + (px.x & 3u) * 4u);"
     },
     {
       "file": "ge_shader.hpp",
       "line": 241,
-      "code": "if(has(F_LOD_CONST)){lod=bitcast<f32>(u.extra.x);}else if(has(F_LOD_BIAS)){lod+=bitcast<f32>(u.extra.x);}"
+      "code": "if (row_padded_pack()) { texels = round(texels * u.rtrect.xy); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 247,
-      "code": "if (has(F_RTT)) { let keep = row_repeat(); uv = u.rtrect.xy + select(clamp(uv, vec2f(0.0), vec2f(1.0)), uv, keep) * abs(u.rtrect.zw); }"
+      "line": 242,
+      "code": "if (has(F_RTT)) { texels *= abs(u.rtrect.zw); }"
     },
     {
       "file": "ge_shader.hpp",
       "line": 248,
+      "code": "if (has(F_THROUGH) && u.extra.y > 1u) { uv = inside_piece(uv, i.fspec, i.spec); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 254,
+      "code": "if(has(F_LOD_CONST)){lod=bitcast<f32>(u.extra.x);}else if(has(F_LOD_BIAS)){lod+=bitcast<f32>(u.extra.x);}"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 260,
+      "code": "if (has(F_RTT)) { let keep = row_repeat(); uv = u.rtrect.xy + select(clamp(uv, vec2f(0.0), vec2f(1.0)), uv, keep) * abs(u.rtrect.zw); }"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 261,
       "code": "if (has(F_LOD_CONST)) { t = textureSampleLevel(tex, smp, uv, bitcast<f32>(u.extra.x)); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 249,
+      "line": 262,
       "code": "else if (has(F_LOD_BIAS)) { t = textureSampleBias(tex, smp, uv, bitcast<f32>(u.extra.x)); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 263,
+      "line": 276,
       "code": "case 2u: { r = vec4f(mix(c.rgb, u.env.rgb, t.rgb), select(c.a, c.a * t.a, rgba)); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 289,
+      "line": 302,
       "code": "if (has(F_FOG)) { c = vec4f(mix(u.fog_color.rgb, c.rgb, i.fogz.x), c.a); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 292,
+      "line": 305,
       "code": "if (!cmp(row_cfunc(), px & m, u.ctest.y & m)) { discard; }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 296,
+      "line": 309,
       "code": "if (!cmp(row_afunc(), q8(c.a) & m, u.atest.y & m)) { discard; }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 298,
+      "line": 311,
       "code": "if (has(F_DEPTH_RANGE) && (i.fogz.y < u.misc.y || i.fogz.y > u.misc.z)) { discard; }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 305,
+      "line": 318,
       "code": "if (dbgw() > 1.5) { let uvd = i.uvq.xy / i.uvq.z; let sz = u.texinfo.xy * (dbgw() - 2.0); fp = max(length(dpdx(uvd * sz)), length(dpdy(uvd * sz))); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 307,
+      "line": 320,
       "code": "if (dbgw() > 1.5) { let id = u32(u.env.w); return vec4f(clamp(fp / 16.0, 0.0, 1.0), f32(id & 255u) / 255.0, f32(id >> 8u) / 255.0, 1.0); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 309,
+      "line": 322,
       "code": "if (has(F_PREMUL_SFIX)) { c = vec4f(c.rgb * u.fix.rgb, c.a); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 317,
+      "line": 330,
       "code": "if (has(F_ALPHA_SET)) { c = vec4f(c.rgb, bitcast<f32>(u.extra.z)); }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 354,
+      "line": 367,
       "code": "if (has(F_PREMUL_SFIX)) { rgb = rgb * u.fix.rgb; }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 438,
+      "line": 452,
       "code": "override R_TARGET_PSM:u32=0u;fn row_r0()->u32{if(R_EXACT){return R_TARGET_PSM;}return r.tgt.z;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 439,
+      "line": 453,
       "code": "override R_TARGET_SCALE:u32=0u;fn row_r1()->u32{if(R_EXACT){return R_TARGET_SCALE;}return r.tgt.w;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 440,
+      "line": 454,
       "code": "override R_OUT_SCALE:u32=0u;fn row_r2()->u32{if(R_EXACT){return R_OUT_SCALE;}return r.tgt2.z;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 441,
+      "line": 455,
       "code": "override R_SCENE_SCALE:u32=0u;fn row_r3()->u32{if(R_EXACT){return R_SCENE_SCALE;}return r.tgt2.w;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 442,
+      "line": 456,
       "code": "override R_TEX_PSM:u32=0u;fn row_r4()->u32{if(R_EXACT){return R_TEX_PSM;}return r.tex.z;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 443,
+      "line": 457,
       "code": "override R_SWIZZLE:u32=0u;fn row_r5()->u32{if(R_EXACT){return R_SWIZZLE;}return r.tex.w;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 444,
+      "line": 458,
       "code": "override R_CLUT_COUNT:u32=0u;fn row_r6()->u32{if(R_EXACT){return R_CLUT_COUNT;}return r.tex2.z;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 445,
+      "line": 459,
       "code": "override R_CLUT_PSM:u32=0u;fn row_r7()->u32{if(R_EXACT){return R_CLUT_PSM;}return r.tex2.w;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 446,
+      "line": 460,
       "code": "override R_SHIFT:u32=0u;fn row_r8()->u32{if(R_EXACT){return R_SHIFT;}return r.cmode.x;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 447,
+      "line": 461,
       "code": "override R_MASK:u32=0u;fn row_r9()->u32{if(R_EXACT){return R_MASK;}return r.cmode.y;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 448,
+      "line": 462,
       "code": "override R_START:u32=0u;fn row_r10()->u32{if(R_EXACT){return R_START;}return r.cmode.z;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 449,
+      "line": 463,
       "code": "override R_CMODE:u32=0u;fn row_r11()->u32{if(R_EXACT){return R_CMODE;}return r.cmode.w;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 470,
+      "line": 484,
       "code": "if (addr >= r.tgt.x) {"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 473,
+      "line": 487,
       "code": "if (y < r.tgt2.y && x < r.tgt2.x) { return (pix_word(x, y) >> ((o % tb) * 8u)) & 255u; }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 490,
+      "line": 504,
       "code": "if ((row_r11() & 0x20000u) != 0u && px.x < (r.tgt2.x - r.xtra.x) * row_r2() && px.y < (r.tgt2.y - r.xtra.y) * row_r2()) {"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 517,
+      "line": 531,
       "code": "{ let addr0 = r.tex.x + off; let tb = select(2u, 4u, row_r0() == 3u);"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 518,
+      "line": 532,
       "code": "if (addr0 >= r.tgt.x && nb == tb && ((addr0 - r.tgt.x) % tb) == 0u) {"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 520,
+      "line": 534,
       "code": "if (y < r.tgt2.y && x < r.tgt2.x) { w = pix_word(x, y); fast = true; } } }"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 612,
+      "line": 626,
       "code": "fn row_sync_bit()->u32{if(SYNC_EXACT){return SYNC_BIT;}return sp.bit;}"
     },
     {
       "file": "ge_shader.hpp",
-      "line": 613,
+      "line": 627,
       "code": "fn row_sync_psm()->u32{if(SYNC_EXACT){return SYNC_PSM;}return sp.psm;}"
     },
     {
       "file": "ge_shader.hpp",
       "line": 650,
+      "code": "if (b.r.z > 0.5) {"
+    },
+    {
+      "file": "ge_shader.hpp",
+      "line": 669,
       "code": "if (has(F_PREMUL_SFIX)) { c = vec4f(c.rgb * u.fix.rgb, c.a); }"
     },
     {
@@ -1468,7 +1514,8 @@
     "light ndl/distance and geometric normal nonzero",
     "coordinate bounds/clip/CLUT index bounds",
     "per-pixel AA contrast, speed mask and inset membership",
-    "sampled alpha/UV debug display (development only)"
+    "sampled alpha/UV debug display (development only)",
+    "marks of a 2D piece, only finer than 1x (inside_piece)"
   ],
   "review_limit": "The inventory covers current source reads; integrated override wiring and compiler folding still require CPU/GPU differential tests."
 }
