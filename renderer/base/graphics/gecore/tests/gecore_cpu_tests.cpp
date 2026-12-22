@@ -11,6 +11,7 @@
 #include "gecore/ge_regs.hpp"
 #include "gecore/ge_bleach_rows.hpp"   // FASTROWS: GvG's harvested exact rows (the fixed-blend build proof below)
 #include "nimbus_ge_decoder.h"
+#include "nimbus_ge_texdec.h"
 
 using namespace nimbus::gecore;
 static int g_fail = 0, g_checks = 0;
@@ -121,7 +122,19 @@ static void sparse_indexed_fetch_contract() {
   CHECK(V[I[0]].pos[0] == .75f && V[I[1]].pos[0] == 0.f && V[I[2]].pos[0] == .75f);
 }
 
+// A PSP colour block: four rows of selectors, then the two colours with red in the high bits. A PC block starts with the colours.
+static void compressed_blocks() {
+  uint8_t b[8] = {0xE4, 0x00, 0x55, 0xE4, 0x00, 0xF8, 0x1F, 0x00}, px[64];   // rows 0123, 0000, 1111, 0123 of red (0) and blue (1)
+  const NgeTexDesc d{8, 0, 0, 0, 0, 0, 4, 4, 4, 0};
+  auto at = [&](int x, int y) { uint32_t v; std::memcpy(&v, px + (y * 4 + x) * 4, 4); return v; };
+  CHECK(nge_tex_decode(px, &d, b, sizeof b, nullptr, 0) == 0);
+  CHECK(at(0, 0) == 0xFF0000FFu && at(1, 0) == 0xFFFF0000u && at(2, 0) == 0xFF5500AAu && at(3, 0) == 0xFFAA0055u);
+  for (int x = 0; x < 4; x++) CHECK(at(x, 1) == 0xFF0000FFu && at(x, 2) == 0xFFFF0000u);
+  CHECK(at(0, 3) == 0xFF0000FFu && at(1, 3) == 0xFFFF0000u);
+}
+
 int main() {
+  compressed_blocks();
   sparse_indexed_fetch_contract();
   std::mt19937 rng(1234); std::uniform_real_distribution<float> uni(-0.9f, 0.9f), pos01(0.f, 0.99f);
   // ---- vertex fetch: random VTYPEs ----

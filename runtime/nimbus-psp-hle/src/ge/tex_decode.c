@@ -65,9 +65,17 @@ static uint32_t clut_lookup(const NgeTexDesc* d, const uint8_t* clut, size_t clu
   uint32_t v; if (esz == 4) memcpy(&v, clut + (size_t)i * 4, 4); else { uint16_t s; memcpy(&s, clut + (size_t)i * 2, 2); v = s; }
   return nge_tex_color(d->clut_psm, v);
 }
+/* The two colours of a compressed block have red in the high bits (R:G:B 5:6:5), unlike the PSP's own 5650 texels. */
+static uint32_t dxt_rgb565(uint16_t v) {
+  uint32_t r = (v >> 11) & 31u, g = (v >> 5) & 63u, b = v & 31u;
+  r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
+  return r | (g << 8) | (b << 16) | 0xFF000000u;
+}
+/* A PSP colour block starts with the selectors, one byte a row, and ends with the two colours. On a PC it is the other way round.
+ * Checked against OutRun 2006's textures. */
 static void dxt_color_block(const uint8_t* b, uint32_t out[16], int allow_punch) {
-  uint16_t c0, c1; memcpy(&c0, b, 2); memcpy(&c1, b + 2, 2);
-  uint32_t p0 = nge_tex_color(0, c0), p1 = nge_tex_color(0, c1), pal[4]; pal[0] = p0; pal[1] = p1;
+  uint16_t c0, c1; memcpy(&c0, b + 4, 2); memcpy(&c1, b + 6, 2);
+  uint32_t p0 = dxt_rgb565(c0), p1 = dxt_rgb565(c1), pal[4]; pal[0] = p0; pal[1] = p1;
   uint32_t r0 = p0 & 255, g0 = (p0 >> 8) & 255, b0 = (p0 >> 16) & 255, r1 = p1 & 255, g1 = (p1 >> 8) & 255, b1 = (p1 >> 16) & 255;
   if (c0 > c1 || !allow_punch) {
     pal[2] = ((2 * r0 + r1) / 3) | (((2 * g0 + g1) / 3) << 8) | (((2 * b0 + b1) / 3) << 16) | 0xFF000000u;
@@ -76,7 +84,7 @@ static void dxt_color_block(const uint8_t* b, uint32_t out[16], int allow_punch)
     pal[2] = (((r0 + r1) / 2)) | (((g0 + g1) / 2) << 8) | (((b0 + b1) / 2) << 16) | 0xFF000000u;
     pal[3] = 0;
   }
-  uint32_t bits; memcpy(&bits, b + 4, 4);
+  uint32_t bits; memcpy(&bits, b, 4);
   for (int i = 0; i < 16; i++) out[i] = pal[(bits >> (2 * i)) & 3];
 }
 int nge_tex_decode(uint8_t* rgba, const NgeTexDesc* d, const uint8_t* data, size_t data_bytes, const uint8_t* clut, size_t clut_bytes) {
