@@ -31,13 +31,6 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--write-golden")) write_golden = true;
     else if (!std::strcmp(argv[i], "--scales") && i + 1 < argc) { scales.clear(); std::stringstream ss(argv[++i]); std::string t; while (std::getline(ss, t, ',')) scales.push_back(unsigned(std::atoi(t.c_str()))); }
   }
-  // Assertions below are for unfiltered raster pixels, including hard boundaries.
-  // Configure the display pass before the device and replay renderers are created.
-#if defined(_WIN32)
-  if (_putenv_s("NIMBUS_PSP_AA", "0") != 0) return 2;
-#else
-  if (setenv("NIMBUS_PSP_AA", "0", 1) != 0) return 2;
-#endif
   std::filesystem::create_directories(out);
   GpuCtx gpu; if (!gpu_open(gpu)) return 2;
   const std::string group = gpu_group(gpu);
@@ -61,6 +54,8 @@ int main(int argc, char** argv) {
       GeRenderer r(gpu.device, gpu.queue); GeRenderOptions o; o.scale = scale;
       // A 64x64 indexed target in pixel_mask is a literal colour test, not a shadow.
       o.shadow_enhanced = false;
+      // Assertions are for unfiltered raster pixels, including hard boundaries, except in the scene about the display pass itself.
+      o.display_aa = sc.smoothed;
       r.set_options(o);
       for (auto& f : sc.frames) if (!r.render(reinterpret_cast<const NimbusGeFrameHeader*>(f.data()), f.size())) { std::printf("  FAIL %s: frame rejected\n", sc.name.c_str()); g_fail++; }
       std::vector<uint8_t> px; unsigned w = 0, h = 0;
@@ -80,6 +75,23 @@ int main(int argc, char** argv) {
         const uint8_t* p = &t[(size_t(scale / 2) * scale + scale / 2) * 4];
         if (std::abs(p[0] - c.r) > c.tol || std::abs(p[1] - c.g) > c.tol || std::abs(p[2] - c.b) > c.tol) { failed_checks++; std::printf("  FAIL %s %ux: %s: got %u,%u,%u\n", sc.name.c_str(), scale, c.what.c_str(), p[0], p[1], p[2]); }
       }
+      for (auto& c : sc.areas) {
+        checks++; unsigned wrong = 0, fx = 0, fy = 0; const uint8_t* fp = nullptr;
+        for (unsigned y = c.y0 * scale; y < c.y1 * scale; y++) for (unsigned x = c.x0 * scale; x < c.x1 * scale; x++) {
+          const uint8_t* p = &px[(size_t(y) * w + x) * 4];
+          if (std::abs(p[0] - c.r) > c.tol || std::abs(p[1] - c.g) > c.tol || std::abs(p[2] - c.b) > c.tol) { if (!wrong++) { fx = x; fy = y; fp = p; } }
+        }
+        if (wrong) { failed_checks++; if (bad++ < 12) std::printf("  FAIL %s %ux: %s: %u pixels differ, the first at %u,%u of the picture: %u,%u,%u, expected %d,%d,%d (tol %d)\n", sc.name.c_str(), scale, c.what.c_str(), wrong, fx, fy, fp[0], fp[1], fp[2], c.r, c.g, c.b, c.tol); }
+      }
+      for (auto& c : sc.same) {
+        checks++; unsigned wrong = 0, fx = 0, fy = 0; int most = 0;
+        for (unsigned y = 0; y < c.h * scale; y++) for (unsigned x = 0; x < c.w * scale; x++) {
+          const uint8_t* p = &px[(size_t(c.ay * scale + y) * w + c.ax * scale + x) * 4]; const uint8_t* q = &px[(size_t(c.by * scale + y) * w + c.bx * scale + x) * 4];
+          int d = 0; for (int k = 0; k < 3; k++) d = std::max(d, std::abs(p[k] - q[k]));
+          if (d > c.tol) { if (!wrong++) { fx = x; fy = y; } most = std::max(most, d); }
+        }
+        if (wrong) { failed_checks++; if (bad++ < 12) std::printf("  FAIL %s %ux: %s: %u pixels differ by up to %d, the first at %u,%u of the area (tol %d)\n", sc.name.c_str(), scale, c.what.c_str(), wrong, most, fx, fy, c.tol); }
+      }
       // same frames through the replayed capture -> same image (renderer determinism on one GPU)
       {
         GecapReader* rd = gecap_reader_open(sc.gecap.c_str()); NgeOptions oo{}; gecap_reader_options(rd, &oo); NgeMem m = gecap_replay_mem(rd);
@@ -94,7 +106,7 @@ int main(int argc, char** argv) {
       const auto gi = gold.find(key); const char* gs = gi == gold.end() ? "no golden" : gi->second == dg ? "golden ok" : "GOLDEN MISMATCH";
       if (gi != gold.end() && gi->second != dg && !write_golden) g_fail++;
       std::printf("%-17s %ux  %3zu checks %s  image %016llx (%s)  draws %llu clears %llu rtt %llu/%llu trx %llu/%llu pipelines %llu passes %llu approx[abs %llu dbl %llu logic %llu]\n",
-                  sc.name.c_str(), scale, sc.checks.size() + sc.target_checks.size(), bad ? "FAILED" : "ok", (unsigned long long)dg, gs, (unsigned long long)st.draws, (unsigned long long)st.clears,
+                  sc.name.c_str(), scale, sc.checks.size() + sc.target_checks.size() + sc.areas.size() + sc.same.size(), bad ? "FAILED" : "ok", (unsigned long long)dg, gs, (unsigned long long)st.draws, (unsigned long long)st.clears,
                   (unsigned long long)st.rtt_binds, (unsigned long long)st.rtt_snapshots, (unsigned long long)st.transfers_gpu, (unsigned long long)st.transfers, (unsigned long long)st.pipelines,
                   (unsigned long long)st.passes, (unsigned long long)st.approx.blend_abs, (unsigned long long)st.approx.blend_double, (unsigned long long)st.approx.logic_op);
       std::fflush(stdout);

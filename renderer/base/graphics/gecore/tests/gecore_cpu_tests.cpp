@@ -3,6 +3,7 @@
 // gecore CPU-side tests (no GPU): vertex fetch for every VTYPE field format (weights 1..8, morph 1..8, through mode,
 // u8/u16 indices), primitive expansion, and the register -> pipeline/uniform interpretation.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -430,6 +431,83 @@ int main() {
       a = PipelineKey{}; b = PipelineKey{}; a.alpha_op = AM_SET; CHECK(blend_tuple(a) == blend_tuple(b));
       a = PipelineKey{}; a.alpha_op = AM_INVERT; a.write_mask = 7; b = PipelineKey{}; b.write_mask = 7; CHECK(blend_tuple(a) == blend_tuple(b)); CHECK(blend_tuple(a).enabled == 0);
       a = PipelineKey{}; a.blend = 1; a.src = BF_ONE; a.dst = BF_ZERO; CHECK(blend_tuple(a).enabled == 0); }
+  }
+  // 2D pictures cut out of a texture: which part each one shows and how far inside it the finer samples stay (ge_edges.cpp)
+  {
+    struct Frame {
+      std::vector<GeVertex> v; std::vector<uint32_t> i; std::vector<PieceDraw> d;
+      void draw(const std::vector<std::array<float, 4>>& corners, const std::vector<uint32_t>& order, uint32_t texture = 1, uint32_t target = 0) {
+        const uint32_t v0 = uint32_t(v.size()), i0 = uint32_t(i.size());
+        for (auto& c : corners) { GeVertex g{}; g.pos[0] = c[0]; g.pos[1] = c[1]; g.uv[0] = c[2]; g.uv[1] = c[3]; v.push_back(g); }
+        for (uint32_t k : order) i.push_back(v0 + k);
+        d.push_back({v0, uint32_t(corners.size()), i0, uint32_t(order.size()), texture, target});
+      }
+      void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32_t texture = 1, uint32_t target = 0) {
+        draw({{x0, y0, u0, v0}, {x1, y0, u1, v0}, {x0, y1, u0, v1}, {x1, y1, u1, v1}}, {0, 1, 2, 2, 1, 3}, texture, target); }
+      void mark() { mark_piece_edges(d.data(), d.size(), v, i); }
+      bool is(size_t first, size_t count, std::array<float, 8> w) const {
+        for (size_t k = first; k < first + count; k++) for (int c = 0; c < 8; c++) if (v[k].w[c] != w[size_t(c)]) {
+          std::printf("  vertex %zu: %g %g %g %g | %g %g %g %g\n", k, v[k].w[0], v[k].w[1], v[k].w[2], v[k].w[3], v[k].w[4], v[k].w[5], v[k].w[6], v[k].w[7]); return false; }
+        return true;
+      }
+    };
+    const std::array<float, 8> none{}, letter{8, 16, 16, 24, .5f, .5f, .5f, .5f};
+    { Frame f; f.quad(100, 50, 108, 58, 8, 16, 16, 24); f.mark(); CHECK(f.is(0, 4, letter)); }                       // a letter at its own size
+    { Frame f; f.quad(100, 50, 108, 58, 16, 24, 8, 16); f.mark(); CHECK(f.is(0, 4, letter)); }                       // mirrored both ways
+    { Frame f; f.draw({{0, 0, 8, 16}, {0, 8, 16, 16}, {8, 0, 8, 24}, {8, 8, 16, 24}}, {0, 1, 2, 2, 1, 3}); f.mark(); CHECK(f.is(0, 4, letter)); }   // u runs down
+    { Frame f; f.draw({{100, 50, 8, 16}, {108, 50, 16, 16}, {108, 58, 16, 24}, {100, 58, 8, 24}}, {0, 1, 2, 0, 2, 3}); f.mark(); CHECK(f.is(0, 4, letter)); }   // a fan
+    { Frame f; f.draw({{100, 50, 8, 16}, {108, 50, 16, 16}, {100, 58, 8, 24}, {108, 50, 16, 16}, {108, 58, 16, 24}, {100, 58, 8, 24}}, {0, 1, 2, 3, 4, 5}); f.mark(); CHECK(f.is(0, 6, letter)); }   // a list
+    // two letters in one strip, joined by triangles without area
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {0, 8, 0, 8}, {8, 8, 8, 8}, {20, 0, 32, 0}, {28, 0, 40, 0}, {20, 8, 32, 8}, {28, 8, 40, 8}},
+                       {0, 1, 2, 2, 1, 3, 2, 3, 3, 3, 3, 4, 3, 4, 4, 4, 4, 5, 4, 5, 6, 6, 5, 7}); f.mark();
+      CHECK(f.is(0, 4, {0, 0, 8, 8, .5f, .5f, .5f, .5f})); CHECK(f.is(4, 4, {32, 0, 40, 8, .5f, .5f, .5f, .5f})); }
+    // drawn at twice and at half its size, and between pixels: never further inside than the PSP's own outermost pixel, half a texel at most
+    { Frame f; f.quad(0, 0, 16, 16, 8, 16, 16, 24); f.mark(); CHECK(f.is(0, 4, {8, 16, 16, 24, .25f, .25f, .25f, .25f})); }
+    { Frame f; f.quad(0, 0, 4, 4, 8, 16, 16, 24); f.mark(); CHECK(f.is(0, 4, letter)); }
+    { Frame f; f.quad(0.25f, 0.5f, 8.25f, 8.5f, 8, 16, 16, 24); f.mark(); CHECK(f.is(0, 4, {8, 16, 16, 24, .25f, 0, .5f, .5f})); }
+    { Frame f; f.quad(0.6f, 0, 1.4f, 8, 8, 16, 16, 24); f.mark(); CHECK(f.is(0, 4, {8, 16, 16, 24, 0, .5f, 0, .5f})); }   // no pixel centre across it: that way nothing is kept
+    // one picture in strips, in tiles and as one strip of triangles: only its outer sides end
+    { Frame f; for (int k = 0; k < 3; k++) f.quad(float(16 * k), 0, float(16 * k + 16), 8, float(16 * k), 0, float(16 * k + 16), 8); f.mark();
+      CHECK(f.is(0, 4, {0, 0, 16, 8, .5f, .5f, 0, .5f})); CHECK(f.is(4, 4, {16, 0, 32, 8, 0, .5f, 0, .5f})); CHECK(f.is(8, 4, {32, 0, 48, 8, 0, .5f, .5f, .5f})); }
+    { Frame f; for (int k = 0; k < 4; k++) { const float x = float(16 * (k & 1)), y = float(16 * (k >> 1)); f.quad(x, y, x + 16, y + 16, x, y, x + 16, y + 16); } f.mark();
+      CHECK(f.is(0, 4, {0, 0, 16, 16, .5f, .5f, 0, 0})); CHECK(f.is(12, 4, {16, 16, 32, 32, 0, 0, .5f, .5f})); }
+    { Frame f; f.draw({{0, 0, 0, 0}, {0, 8, 0, 8}, {16, 0, 16, 0}, {16, 8, 16, 8}, {32, 0, 32, 0}, {32, 8, 32, 8}}, {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5}); f.mark(); CHECK(f.is(0, 6, {0, 0, 32, 8, .5f, .5f, .5f, .5f})); }
+    // side by side on the screen but not in the texture, or in another texture, or on another target: every side ends
+    { Frame f; f.quad(0, 0, 8, 8, 0, 0, 8, 8); f.quad(8, 0, 16, 8, 40, 0, 48, 8); f.mark(); CHECK(f.is(0, 4, {0, 0, 8, 8, .5f, .5f, .5f, .5f})); CHECK(f.is(4, 4, {40, 0, 48, 8, .5f, .5f, .5f, .5f})); }
+    { Frame f; f.quad(0, 0, 8, 8, 0, 0, 8, 8, 1); f.quad(8, 0, 16, 8, 8, 0, 16, 8, 2); f.mark(); CHECK(f.is(0, 4, {0, 0, 8, 8, .5f, .5f, .5f, .5f})); }
+    { Frame f; f.quad(0, 0, 8, 8, 0, 0, 8, 8, 1, 0); f.quad(8, 0, 16, 8, 8, 0, 16, 8, 1, 1); f.mark(); CHECK(f.is(0, 4, {0, 0, 8, 8, .5f, .5f, .5f, .5f})); }
+    // a picture made of one half and its mirror image: the texture turns back at the seam, so it ends there
+    { Frame f; f.quad(0, 0, 8, 8, 8, 16, 16, 24); f.quad(8, 0, 16, 8, 16, 16, 8, 24); f.mark(); CHECK(f.is(0, 8, letter)); }
+    // no rectangle: a slanted one, a turned one, a triangle, and a rectangle that shares its corners with a triangle
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {2, 8, 0, 8}, {10, 8, 8, 8}}, {0, 1, 2, 2, 1, 3}); f.mark(); CHECK(f.is(0, 4, none)); }
+    { Frame f; f.draw({{8, 0, 0, 0}, {16, 8, 8, 0}, {0, 8, 0, 8}, {8, 16, 8, 8}}, {0, 1, 2, 2, 1, 3}); f.mark(); CHECK(f.is(0, 4, none)); }
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {0, 8, 0, 8}}, {0, 1, 2}); f.mark(); CHECK(f.is(0, 3, none)); }
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {0, 8, 0, 8}, {8, 8, 8, 8}, {20, 9, 20, 9}}, {0, 1, 2, 2, 1, 3, 1, 3, 4}); f.mark(); CHECK(f.is(0, 5, none)); }
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {0, 8, 0, 8}, {8, 8, 9, 8}}, {0, 1, 2, 2, 1, 3}); f.mark(); CHECK(f.is(0, 4, none)); }   // the texture is not along the axes
+    { Frame f; f.draw({{0, 0, 0, 0}, {8, 0, 8, 0}, {0, 8, 0, 8}, {8, 8, 8, 8}}, {0, 1, 2, 0, 1, 2}); f.mark(); CHECK(f.is(0, 4, none)); }     // the same half twice
+    { Frame f; const float nan = std::nanf(""); f.quad(nan, 0, 8, 8, 0, 0, 8, 8); f.quad(0, 0, 8, nan, 0, 0, 8, 8); f.mark(); CHECK(f.is(0, 8, none)); }
+    { Frame f; f.mark(); CHECK(f.v.empty()); }
+    // random letters and tiles: a sample at a PSP pixel centre is never moved, so 1x and the centre of every bigger pixel read what they read before
+    std::mt19937 rng(20261222u); unsigned moved = 0, marked = 0;
+    for (int round = 0; round < 400; round++) {
+      Frame f; struct Q { float x0, y0, x1, y1, u0, v0, u1, v1; }; std::vector<Q> qs;
+      for (int k = 0; k < 24; k++) {
+        auto at = [&](unsigned n) { return float(rng() % n) + (rng() % 3 ? 0.f : float(rng() % 16) / 16.f); };
+        Q q{}; q.x0 = at(200); q.y0 = at(100); q.x1 = q.x0 + 1 + at(40); q.y1 = q.y0 + 1 + at(40); q.u0 = at(200); q.v0 = at(200); q.u1 = q.u0 + at(60); q.v1 = q.v0 + at(60);
+        if (rng() % 4 == 0) std::swap(q.u0, q.u1);
+        if (k && rng() % 3 == 0) { const Q& p = qs.back(); const float w = q.x1 - q.x0; q.y0 = p.y0; q.y1 = p.y1; q.v0 = p.v0; q.v1 = p.v1; q.x0 = p.x1; q.x1 = q.x0 + w; q.u0 = p.u1; q.u1 = q.u0 + w; }   // carries the last one on
+        qs.push_back(q); f.quad(q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1);
+      }
+      f.mark();
+      for (size_t k = 0; k < qs.size(); k++) {
+        const Q& q = qs[k]; const float* w = f.v[k * 4].w; marked += w[4] != 0 || w[5] != 0 || w[6] != 0 || w[7] != 0;
+        for (float x = std::floor(q.x0) + .5f; x < q.x1; x += 1.f) if (x >= q.x0) { const float u = q.u0 + (q.u1 - q.u0) * (x - q.x0) / (q.x1 - q.x0); if (w[2] > w[0] && (u < w[0] + w[4] - 1e-3f || u > w[2] - w[6] + 1e-3f)) moved++; }
+        for (float y = std::floor(q.y0) + .5f; y < q.y1; y += 1.f) if (y >= q.y0) { const float v = q.v0 + (q.v1 - q.v0) * (y - q.y0) / (q.y1 - q.y0); if (w[3] > w[1] && (v < w[1] + w[5] - 1e-3f || v > w[3] - w[7] + 1e-3f)) moved++; }
+        for (int c = 4; c < 8; c++) CHECK(w[c] >= 0.f && w[c] <= .5f);
+      }
+    }
+    CHECK(moved == 0); CHECK(marked > 5000);
+    std::printf("  2D pieces: %u of 9600 random ones marked, %u samples at PSP pixel centres moved\n", marked, moved);
   }
   std::printf("gecore_cpu_tests: %d checks, %d failures\n", g_checks, g_fail);
   return g_fail ? 1 : 0;

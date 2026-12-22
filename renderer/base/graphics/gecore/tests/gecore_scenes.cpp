@@ -659,6 +659,86 @@ GeScene scene_padded_hd(const std::string& dir,uint64_t* hash) {
   b.c(OP_TME,0);b.end();return s;
 }
 
+// 2D pictures cut out of one texture with linear filtering (ge_edges.cpp). The sheet has 8x8 cells of one colour each. A cell drawn at its own
+// size reads only its own texels on the PSP, so every pixel of it must be that colour at 2x and up too, whatever primitive drew it. A
+// picture drawn in pieces must look like the same picture drawn at once.
+GeScene scene_pieces(const std::string& dir) {
+  GeScene s; s.name = "pieces"; Builder b(&s, dir + "/pieces.gecap");
+  b.begin(); b.display_target(); b.clear(abgr(0, 0, 0), 0); b.c(O_TFUNC, 3 | 0x100);
+  std::vector<uint32_t> sheet(64 * 64);
+  const uint32_t around[4] = {abgr(255, 0, 0), abgr(0, 255, 0), abgr(0, 0, 255), abgr(255, 0, 255)};
+  for (unsigned y = 0; y < 64; y++) for (unsigned x = 0; x < 64; x++)
+    sheet[y * 64 + x] = y >= 32 ? abgr(int(40 + x * 3), int(250 - x * 3), int((y - 32) * 7 + (x % 8) * 4)) : (x / 8 == 1 && y / 8 == 1) || (x / 8 == 5 && y / 8 == 2) ? abgr(255, 255, 255) : around[(x / 8 + 2 * (y / 8)) & 3];
+  b.texture(b.put(sheet.data(), sheet.size() * 4), 3, 6, 6, 64); b.c(O_TFLT, 1 | (1 << 8));
+  const uint32_t vt2 = Builder::VT_TSPR, white = 0xFFFFFFFF;
+  auto p = [&](float x, float y, float u, float v) { return vt(x, y, 0, white, u, v); };
+  auto cell = [&](const char* what, unsigned x, unsigned y, unsigned w = 8, unsigned h = 8) { s.areas.push_back({what, x, y, x + w, y + h, 255, 255, 255, 0}); };
+  b.tsprite(8, 8, 16, 16, 8, 8, 16, 16); cell("a sprite", 8, 8);
+  b.tsprite(24, 8, 32, 16, 16, 16, 8, 8); cell("a sprite, mirrored both ways", 24, 8);
+  b.prim(P_TFAN, vt2, {p(40, 8, 8, 8), p(48, 8, 16, 8), p(48, 16, 16, 16), p(40, 16, 8, 16)}); cell("a fan", 40, 8);
+  b.prim(P_TSTRIP, vt2, {p(56, 8, 8, 8), p(56, 16, 8, 16), p(64, 8, 16, 8), p(64, 16, 16, 16)}); cell("a strip", 56, 8);
+  b.prim(P_TRIS, vt2, {p(72, 8, 8, 8), p(80, 8, 16, 8), p(72, 16, 8, 16), p(80, 8, 16, 8), p(80, 16, 16, 16), p(72, 16, 8, 16)}); cell("a triangle list", 72, 8);
+  b.prim(P_TSTRIP, vt2, {p(88, 8, 8, 8), p(88, 16, 16, 8), p(96, 8, 8, 16), p(96, 16, 16, 16)}); cell("turned by a quarter", 88, 8);
+  { std::vector<uint16_t> ix = {0, 1, 2, 3, 3, 4, 4, 5, 6, 7};      // two letters in one strip, from two places of the sheet
+    b.prim(P_TSTRIP, vt2 | VT_IDX(2), {p(104, 8, 8, 8), p(104, 16, 8, 16), p(112, 8, 16, 8), p(112, 16, 16, 16), p(112, 8, 40, 16), p(112, 16, 40, 24), p(120, 8, 48, 16), p(120, 16, 48, 24)}, &ix);
+    cell("two letters in one strip", 104, 8, 16, 8); }
+  b.tsprite(128, 8, 136, 16, 8, 8, 16, 16); b.tsprite(136, 8, 144, 16, 16, 8, 8, 16); cell("a half and its mirror image", 128, 8, 16, 8);
+  b.tsprite(152, 8, 168, 24, 8, 8, 16, 16); s.areas.push_back({"at twice its size, inside", 153, 9, 167, 23, 255, 255, 255, 0});
+  b.tsprite(176, 8, 180, 12, 8, 8, 16, 16); cell("at half its size", 176, 8, 4, 4);
+  // one picture of 64x32: at once, in strips from separate draws, as one strip of triangles, in tiles, and in strips drawn from right to left
+  b.tsprite(8, 40, 72, 72, 0, 32, 64, 64);
+  for (int k = 0; k < 4; k++) b.tsprite(88 + 16 * k, 40, 104 + 16 * k, 72, float(16 * k), 32, float(16 * k + 16), 64);
+  { std::vector<V> v; for (int k = 0; k < 5; k++) { v.push_back(p(float(168 + 16 * k), 40, float(16 * k), 32)); v.push_back(p(float(168 + 16 * k), 72, float(16 * k), 64)); } b.prim(P_TSTRIP, vt2, v); }
+  { std::vector<V> v; for (int y = 0; y < 4; y++) for (int x = 0; x < 8; x++) { v.push_back(p(float(248 + 8 * x), float(40 + 8 * y), float(8 * x), float(32 + 8 * y))); v.push_back(p(float(256 + 8 * x), float(48 + 8 * y), float(8 * x + 8), float(40 + 8 * y))); } b.prim(P_SPRITES, vt2, v); }
+  for (int k = 3; k >= 0; k--) b.tsprite(328 + 16 * k, 40, 344 + 16 * k, 72, float(16 * k), 32, float(16 * k + 16), 64);
+  const char* how[4] = {"in strips", "as one strip of triangles", "in tiles", "in strips from the right"};
+  for (int k = 0; k < 4; k++) s.same.push_back({how[k], 8, 40, unsigned(88 + 80 * k), 40, 64, 32, 1});
+  b.c(OP_TME, 0); b.end(); return s;
+}
+
+// A white screen with the display pass's smoothing: white up to the last pixel. What lies beside the picture in its target was never drawn.
+GeScene scene_white(const std::string& dir) {
+  GeScene s; s.name = "white_smoothed"; s.smoothed = true; Builder b(&s, dir + "/white_smoothed.gecap");
+  b.begin(); b.display_target(); b.sprite(0, 0, 480, 272, abgr(255, 255, 255)); b.end();
+  s.areas.push_back({"the whole picture", 0, 0, 480, 272, 255, 255, 255, 0}); return s;
+}
+
+// Copies out of a target, the way a game makes a glow: it puts a corner of the screen aside in main memory, draws the whole screen tiny in that
+// corner, copies the tiny picture to main memory too, puts the corner back, and lays the tiny picture over the screen. Guest memory never
+// holds these pixels. The corner must come back exactly at every scale; the stretched picture has the PSP's own pixels, each a flat block.
+GeScene scene_copies(const std::string& dir) {
+  GeScene s; s.name = "copies"; Builder b(&s, dir + "/copies.gecap");
+  constexpr uint32_t A = 0x08200000u, B = 0x08210000u, D = 0x08220000u;
+  auto copy = [&](uint32_t src, unsigned ss, unsigned sx, unsigned sy, uint32_t dst, unsigned ds, unsigned dx, unsigned dy, unsigned w, unsigned h) {
+    b.c(OP_TRXSBP, src & 0xFFFFFF); b.c(OP_TRXSBW, ((src >> 24) << 16) | ss); b.c(OP_TRXDBP, dst & 0xFFFFFF); b.c(OP_TRXDBW, ((dst >> 24) << 16) | ds);
+    b.c(OP_TRXSPOS, sx | (sy << 10)); b.c(OP_TRXDPOS, dx | (dy << 10)); b.c(OP_TRXSIZE, (w - 1) | ((h - 1) << 10)); b.c(OP_TRXKICK, 1); };
+  auto corner = [&](const char* what, unsigned x, unsigned y) {
+    s.areas.push_back({std::string(what) + ", red", x, y, x + 31, y + 34, 255, 0, 0, 0}); s.areas.push_back({std::string(what) + ", the line", x + 31, y, x + 37, y + 34, 255, 255, 0, 0});
+    s.areas.push_back({std::string(what) + ", green", x + 37, y, x + 60, y + 34, 0, 255, 0, 0}); s.areas.push_back({std::string(what) + ", blue", x, y + 34, x + 60, y + 64, 0, 0, 255, 0});
+    s.areas.push_back({std::string(what) + ", the rest", x + 60, y, x + 64, y + 64, 100, 100, 100, 0}); };
+  b.begin(); b.display_target(); b.clear(abgr(100, 100, 100), 0); b.c(O_TFUNC, 3);
+  b.sprite(0, 0, 31, 34, abgr(255, 0, 0)); b.sprite(31, 0, 37, 34, abgr(255, 255, 0)); b.sprite(37, 0, 60, 34, abgr(0, 255, 0)); b.sprite(0, 34, 60, 64, abgr(0, 0, 255));
+  copy(DISP, 512, 0, 0, A, 64, 0, 0, 64, 64);
+  b.texture(DISP, 3, 9, 9, 512); b.tsprite(0, 0, 64, 64, 0, 0, 480, 272); b.c(OP_TME, 0);
+  copy(DISP, 512, 0, 0, B, 64, 0, 0, 64, 64); copy(DISP, 512, 0, 0, D, 64, 0, 0, 64, 64);
+  copy(A, 64, 0, 0, DISP, 512, 0, 0, 64, 64); corner("the corner put back", 0, 0);
+  // the tiny picture: its pixel i shows the screen at (i + 1/2) * 480/64: 4 pixels red, 1 the thin line, 3 green; 8 rows of them, then 7 rows blue. On the
+  // screen each is 3 3/4 pixels wide: the line fills one, although it is only 3 of 240 pixels wide in the picture itself
+  b.texture(B, 3, 6, 6, 64); b.tsprite(100, 100, 340, 236, 0, 0, 64, 64); b.c(OP_TME, 0);
+  s.areas.push_back({"the tiny picture stretched, red", 100, 100, 115, 117, 255, 0, 0, 0}); s.areas.push_back({"the tiny picture stretched, the line", 115, 100, 118, 117, 255, 255, 0, 0});
+  s.areas.push_back({"the tiny picture stretched, green", 119, 100, 130, 117, 0, 255, 0, 0}); s.areas.push_back({"the tiny picture stretched, blue", 100, 117, 130, 131, 0, 0, 255, 0});
+  s.areas.push_back({"the tiny picture stretched, the rest", 130, 100, 340, 236, 100, 100, 100, 0});
+  b.end();
+  // the next frame: the copy still is where it was; one that the game has written over since shows what the game wrote
+  std::vector<uint32_t> own(64 * 64, abgr(200, 0, 200)); tm_put(&b.m, D, own.data(), uint32_t(own.size() * 4));
+  b.begin(); b.display_target(); b.c(O_TFUNC, 3);
+  b.texture(A, 3, 6, 6, 64); b.tsprite(400, 180, 464, 244, 0, 0, 64, 64); corner("the corner drawn from memory a frame later", 400, 180);
+  b.texture(D, 3, 6, 6, 64); b.tsprite(400, 100, 464, 164, 0, 0, 64, 64); s.areas.push_back({"memory the game wrote over", 400, 100, 464, 164, 200, 0, 200, 0});
+  // and a part of it, copied onto the screen
+  copy(A, 64, 16, 16, DISP, 512, 360, 20, 32, 32); s.areas.push_back({"a part put back, red", 360, 20, 375, 38, 255, 0, 0, 0}); s.areas.push_back({"a part put back, blue", 360, 38, 392, 52, 0, 0, 255, 0});
+  b.c(OP_TME, 0); b.end(); return s;
+}
+
 std::vector<GeScene> build_scenes(const std::string& dir) {
   std::vector<GeScene> v;
   v.push_back(scene_clear(dir)); v.push_back(scene_textures(dir)); v.push_back(scene_tris3d(dir)); v.push_back(scene_skin(dir));
@@ -668,5 +748,6 @@ std::vector<GeScene> build_scenes(const std::string& dir) {
   v.push_back(scene_abs_565(dir)); v.push_back(scene_pixel_mask(dir)); v.push_back(scene_logic(dir)); v.push_back(scene_stencil_alpha(dir));
   v.push_back(scene_quant(dir)); v.push_back(scene_double_alpha(dir)); v.push_back(scene_transfer_clut(dir)); v.push_back(scene_lod(dir)); v.push_back(scene_patches(dir));
   v.push_back(scene_swz_bufw(dir));   // TASK72
+  v.push_back(scene_pieces(dir)); v.push_back(scene_white(dir)); v.push_back(scene_copies(dir));
   return v;
 }

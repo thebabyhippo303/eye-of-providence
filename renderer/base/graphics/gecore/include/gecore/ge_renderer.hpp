@@ -91,6 +91,7 @@ struct GeFrameStats {
            texture_cache_hits = 0, texture_memo_hits = 0, target_scans = 0, uniform_repeats = 0, stroke_masks = 0, texture_decode_failures = 0, replacements = 0, rtt_binds = 0, rtt_snapshots = 0, pipelines = 0,
            vertices = 0, indices = 0, uniform_blocks = 0, passes = 0, unsupported_records = 0, invalid_frames = 0,
            pipelines_async = 0,   // PERF: specialised pipelines requested asynchronously (generic stand-in drawn meanwhile)
+           copies_kept = 0, copies_used = 0,   // pictures copied out of a target into guest memory: kept, and read back from there
            predecoded_draws = 0,   // PERF: draws whose vertices were decoded ahead on the decode thread
            display_without_target = 0, repeats = 0,
            rtt_reinterprets = 0, rtt_reinterpret_hits = 0,   // texture reads rebuilt from a target's stored bits (passes run / reused)

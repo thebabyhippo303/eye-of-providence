@@ -188,6 +188,7 @@ struct Target {
   wgpu::Texture look_tex; wgpu::TextureView look_view; uint64_t look_writes = ~0ull; bool look_hud_moved = false;   // LOOK (2.0): this target's look picture (ge_look.hpp)
   unsigned wy1 = 0;                     // RR2-LINES: rows [0, wy1) may have been written by the GPU (draw bounds within the scissor, clears, transfers);
                                         // rows below were never drawn, so their VRAM bytes are the guest's own (a texture placed right after a target)
+  std::shared_ptr<Target> small; uint64_t small_stamp = 0;   // a kept copy at the PSP's own size (kept_small)
 };
 struct TexEntry {
   wgpu::Texture tex; wgpu::TextureView view; unsigned w = 0, h = 0; uint64_t last_frame = 0; bool replaced = false;
@@ -475,7 +476,7 @@ struct GeRenderer::Impl {
     { const wgpu::BindGroupLayout groups[3] = {ub_layout, tex_layout, dst_layout};
       const wgpu::PipelineLayoutDescriptor pld{.label = "PSP GE rmw draw", .bindGroupLayoutCount = 3, .bindGroupLayouts = groups}; rmw_layout = dev.CreatePipelineLayout(&pld); }
     // display blit
-    const wgpu::BindGroupLayoutEntry be[3] = {{.binding = 0, .visibility = wgpu::ShaderStage::Vertex, .buffer = {.type = wgpu::BufferBindingType::Uniform, .minBindingSize = 16}},
+    const wgpu::BindGroupLayoutEntry be[3] = {{.binding = 0, .visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment, .buffer = {.type = wgpu::BufferBindingType::Uniform, .minBindingSize = 16}},
       {.binding = 1, .visibility = wgpu::ShaderStage::Fragment, .texture = {.sampleType = wgpu::TextureSampleType::Float, .viewDimension = wgpu::TextureViewDimension::e2D}},
       {.binding = 2, .visibility = wgpu::ShaderStage::Fragment, .sampler = {.type = wgpu::SamplerBindingType::Filtering}}};
     const wgpu::BindGroupLayoutDescriptor bl{.label = "PSP GE blit", .entryCount = 3, .entries = be}; blit_layout = dev.CreateBindGroupLayout(&bl);
@@ -890,6 +891,66 @@ struct GeRenderer::Impl {
     const wgpu::BindGroupDescriptor bd{.layout = dst_layout, .entryCount = 1, .entries = &be}; t->dst_group = dev.CreateBindGroup(&bd);
   }
 
+  // ---- copies a game makes of a target ----
+  // A game copies part of the screen to main memory (or to free video memory) and uses it from there: it puts a corner aside while it draws
+  // something else in it, keeps the screen behind a menu, or lays a tiny version of the picture over everything as a glow. Guest memory never
+  // gets those pixels, so the copy is kept here as a picture. The decoder says while that memory still is the copy (NGE_TEX_COPY_HINT,
+  // NGE_TRANSFER_FROM_COPY); once the game wrote something else there, its own bytes are used as always.
+  static constexpr size_t kKeptMost = 6; static constexpr uint64_t kKeptFrames = 1800;
+  std::vector<std::unique_ptr<Target>> kept;
+  std::unique_ptr<Target> picture_like(uint32_t addr, uint32_t stride, uint32_t psm, unsigned w, unsigned h, unsigned scale) {
+    auto t = std::make_unique<Target>(); t->fb = addr; t->stride = stride; t->psm = psm; t->w = w; t->h = h; t->s = scale; t->last_frame = frame_no;
+    const wgpu::TextureDescriptor td{.label = "PSP GE kept copy", .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst,
+      .dimension = wgpu::TextureDimension::e2D, .size = {w * scale, h * scale, 1}, .format = kColor};
+    t->tex = create_tex(&td); t->view = t->tex.CreateView(); return t;
+  }
+  void copy_pixels(Target* src, unsigned sx, unsigned sy, Target* dst, unsigned dx, unsigned dy, unsigned w, unsigned h) {
+    Cmd c;
+    if (src->s == dst->s) { const unsigned k = src->s; c.kind = Cmd::Copy; c.snap_src = src; c.copy_dst = dst; c.sx = sx * k; c.sy = sy * k; c.dx = dx * k; c.dy = dy * k; c.cw = w * k; c.ch = h * k; }
+    else make_blit(c, src, sx, sy, dst, dx, dy, w, h, src->s > dst->s);
+    note_write(dst); dst->wy1 = std::max(dst->wy1, dy + h); cmds.push_back(std::move(c));
+  }
+  void keep_copy(const NimbusGeTransfer& x, Target* src, unsigned sx, unsigned sy) {
+    if (src->stride != x.src_stride || x.dst_stride < x.w || sx >= src->w || sy >= src->h) return;
+    const unsigned w = std::min<unsigned>(x.w, src->w - sx), h = std::min<unsigned>(x.h, src->h - sy);
+    size_t i = 0; while (i < kept.size() && !(kept[i]->fb == x.dst_addr && kept[i]->stride == x.dst_stride && kept[i]->psm == src->psm)) i++;
+    if (i == kept.size()) {
+      if (kept.size() >= kKeptMost) {   // the one unused for longest makes room
+        size_t old = 0; for (size_t k = 1; k < kept.size(); k++) if (kept[k]->last_frame < kept[old]->last_frame) old = k;
+        retired.push_back(std::move(kept[old])); kept.erase(kept.begin() + std::ptrdiff_t(old)); i = kept.size();
+      }
+      kept.push_back(picture_like(x.dst_addr, x.dst_stride, src->psm, x.dx + w, x.dy + h, src->s));
+    } else if (kept[i]->s != src->s || kept[i]->w < x.dx + w || kept[i]->h < x.dy + h) {   // a picture copied in several pieces grows
+      Target* old = kept[i].get();
+      auto t = picture_like(x.dst_addr, x.dst_stride, src->psm, std::max<unsigned>(old->w, x.dx + w), std::max<unsigned>(old->h, x.dy + h), src->s);
+      copy_pixels(old, 0, 0, t.get(), 0, 0, old->w, old->h); std::swap(kept[i], t); retired.push_back(std::move(t));
+    }
+    copy_pixels(src, sx, sy, kept[i].get(), x.dx, x.dy, w, h); st.copies_kept++;
+  }
+  // The newest kept copy that holds the pixel at `addr` (with this stride and pixel size when they are given).
+  Target* kept_at(uint32_t addr, unsigned stride, unsigned bpp, unsigned* ox, unsigned* oy) {
+    Target* best = nullptr;
+    for (auto& t : kept) {
+      const unsigned b = target_bpp(t->psm);
+      if ((stride && (stride != t->stride || bpp != b)) || addr < t->fb || (best && best->stamp > t->stamp)) continue;
+      const uint32_t o = (addr - t->fb) / b, x = o % t->stride, y = o / t->stride;
+      if (x < t->w && y < t->h) { best = t.get(); *ox = x; *oy = y; }
+    }
+    if (best) best->last_frame = frame_no;
+    return best;
+  }
+  // The same picture at the PSP's own size, for what is stretched over the screen: a glow made from a tiny picture is soft because the picture
+  // is tiny, and must not get sharper with the internal resolution. Each pixel is what lies in the middle of the PSP's.
+  Target* kept_small(Target* t) {
+    if (t->s == 1) return t;
+    if (!t->small) t->small = std::shared_ptr<Target>(picture_like(t->fb, t->stride, t->psm, t->w, t->h, 1));
+    if (t->small_stamp != t->stamp) { t->small_stamp = t->stamp; copy_pixels(t, 0, 0, t->small.get(), 0, 0, t->w, t->h); }
+    return t->small.get();
+  }
+  void forget_old_copies() {
+    for (size_t i = 0; i < kept.size();) if (kept[i]->last_frame + kKeptFrames < frame_no) { retired.push_back(std::move(kept[i])); kept.erase(kept.begin() + std::ptrdiff_t(i)); } else i++;
+  }
+
   uint32_t push_uniforms(const GeUniforms& u) {
     // RENDER-PERF: consecutive draws mostly push the block just pushed; a memcmp is cheaper than hashing 1600 bytes
     if (last_ub != UINT32_MAX && std::memcmp(ubo.data() + last_ub, &u, sizeof u) == 0) return last_ub;
@@ -906,12 +967,12 @@ struct GeRenderer::Impl {
   }
 
   // ---- blits between targets of different internal scales (transfers, rescales) ----
-  void make_blit(Cmd& c, Target* src, unsigned sx, unsigned sy, Target* dst, unsigned dx, unsigned dy, unsigned w, unsigned h) {
+  void make_blit(Cmd& c, Target* src, unsigned sx, unsigned sy, Target* dst, unsigned dx, unsigned dy, unsigned w, unsigned h, bool middle = false) {
     c.kind = Cmd::Blit; c.snap_src = src; c.copy_dst = dst;
     c.sx = sx; c.sy = sy; c.dx = dx; c.dy = dy; c.cw = w; c.ch = h;   // LOGICAL pixels
     const uint32_t ub[4] = {sx * src->s, sy * src->s, dx * dst->s, dy * dst->s};
     const float ratio = float(src->s) / float(dst->s);
-    struct { uint32_t o[4]; float r[4]; } data{{ub[0], ub[1], ub[2], ub[3]}, {ratio, ratio, 0, 0}};
+    struct { uint32_t o[4]; float r[4]; } data{{ub[0], ub[1], ub[2], ub[3]}, {ratio, ratio, middle ? 1.f : 0.f, 0}};
     const wgpu::BufferDescriptor bd{.label = "PSP GE scale blit", .usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst, .size = sizeof data};
     c.blit_ub = dev.CreateBuffer(&bd); queue.WriteBuffer(c.blit_ub, 0, &data, sizeof data);
     const wgpu::BindGroupEntry be[2] = {{.binding = 0, .buffer = c.blit_ub, .size = sizeof data}, {.binding = 1, .textureView = src->view}};
@@ -987,7 +1048,7 @@ struct GeRenderer::Impl {
     return tex.psm <= 3 && tex.psm == psm && !tex.swizzle && (tex.bufw[0] == stride || tex.h[0] == 1);
   }
 
-  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false) {
+  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false, bool stretched = false) {
     TexBind b; b.w = t.w[0]; b.h = t.h[0];
     const uint8_t* base = reinterpret_cast<const uint8_t*>(f);
     const uint32_t taddr = t.addr[0];
@@ -997,7 +1058,7 @@ struct GeRenderer::Impl {
     // Frame-local memo: the lookup runs BEFORE the target scan for records without a framebuffer hint, so a
     // memo hit costs one hash + one map find. A bind is memoised only when its first resolution found no live target; a framebuffer
     // sample (decoder hint, or a persistent GPU-authored target found below) always takes the RTT / reinterpret path. CLUT identity stays in the key.
-    uint64_t fk = 0; const bool memo_ok = tid != UINT32_MAX && t.rt_id == NIMBUS_GE_NONE;
+    uint64_t fk = 0; const bool memo_ok = tid != UINT32_MAX && t.rt_id == NIMBUS_GE_NONE && !(t.flags & NGE_TEX_COPY_HINT);
     if (memo_ok) {
       fk = mix64(0x7E3A1C9D5B2F4E61ull, t.addr[0]); fk = mix64(fk, t.version); fk = mix64(fk, t.psm | (uint64_t(t.swizzle) << 8) | (uint64_t(t.levels) << 16) | (uint64_t(t.clut_psm) << 24));
       fk = mix64(fk, uint64_t(t.w[0]) | (uint64_t(t.h[0]) << 16) | (uint64_t(t.bufw[0]) << 32)); fk = mix64(fk, uint64_t(t.clut_blob_off) | (uint64_t(t.clut_blob_bytes) << 40)); fk = mix64(fk, t.reserved0);
@@ -1015,6 +1076,10 @@ struct GeRenderer::Impl {
       // a same-format read may use any GPU-authored target (as before); a reinterpreting read only a recently drawn one (VRAM that
       // a game reuses for CPU-written textures must not be read back from an old target)
       if (rt && !(t.psm <= 3 && t.psm == rt->psm) && rt->last_frame + 4 < frame_no) rt = nullptr;
+    }
+    if ((t.flags & NGE_TEX_COPY_HINT) && opt.persistent_rtt) {   // memory that holds a copy of a target: the kept picture, unless a target was drawn there since
+      unsigned kx = 0, ky = 0; Target* k = kept_at(taddr, 0, 0, &kx, &ky);
+      if (k && (!rt || k->stamp > rt->stamp)) { rt = stretched && samples_target_directly(t, k->psm, k->stride) ? kept_small(k) : k; ox = kx; oy = ky; st.copies_used++; }
     }
     // RR2-LINES (Ridge Racer 2 road): a texture that STARTS in rows of the target the GPU never wrote is guest data that merely lies inside the
     // target's scissor-derived extent (RR2: a 256-stride env target whose 481x273 scissor ends 0x340 bytes into the CPU-loaded road texture
@@ -1310,7 +1375,7 @@ struct GeRenderer::Impl {
   }
 
   // ---- frame ----
-  GePreFrame* pre_ = nullptr; size_t pre_ix = 0; bool pre_swapped = false;   // pre_swapped: `verts` IS the pre-decoded array (zero copy): draw bases are the pre offsets, skips never truncate it
+  GePreFrame own_pre; GePreFrame* pre_ = nullptr; size_t pre_ix = 0; bool pre_swapped = false;   // pre_swapped: `verts` IS the pre-decoded array (zero copy): draw bases are the pre offsets, skips never truncate it
   void unrecord(size_t v0, size_t i0) { if (!pre_swapped) { verts.resize(v0); indices.resize(i0); } }
   bool render(const NimbusGeFrameHeader* f, size_t bytes, GePreFrame* pre = nullptr) {
     play_started = true;
@@ -1332,7 +1397,9 @@ struct GeRenderer::Impl {
     cur_field = f->field;
     if(ge_display_audit(f->field))std::fprintf(stderr,"[gedisplay-frame] field %llu seq %llu flags %u header_target %u records %u bytes %zu fnv %016llx\n",(unsigned long long)f->field,(unsigned long long)f->frame_seq,unsigned(f->flags),f->display_target,f->record_count,bytes,(unsigned long long)display_audit_hash(f,bytes));
     if (f->flags & NGE_FRAME_REPEAT) { st.repeats++; return true; }
+    if (!pre) { ge_predecode(f, bytes, own_pre); pre_ = &own_pre; }   // the marks of 2D pictures need the whole frame: one path for every caller
     verts.clear(); indices.clear(); ubo.clear(); ub_dedup.clear(); last_ub = UINT32_MAX; cmds.clear(); frame_temps.clear(); retired.clear();
+    forget_old_copies();
     tex_memo_map.clear();
     static const uint64_t predecode_audit=[] { const char* value=std::getenv("GECORE_PREDECODE_AUDIT");return value?std::strtoull(value,nullptr,10):UINT64_MAX;}();
     if(pre_&&f->field==predecode_audit) {
@@ -1389,7 +1456,7 @@ struct GeRenderer::Impl {
           if (t && cur_state) record_clear(*c, *cur_state, t, d);
           break;
         }
-        case NGE_TRANSFER: record_transfer(f, *static_cast<const NimbusGeTransfer*>(p), (r->flags & NGE_TRANSFER_HAS_BYTES) ? trx_bytes : nullptr); trx_bytes = nullptr; break;
+        case NGE_TRANSFER: record_transfer(f, *static_cast<const NimbusGeTransfer*>(p), (r->flags & NGE_TRANSFER_HAS_BYTES) ? trx_bytes : nullptr, (r->flags & NGE_TRANSFER_FROM_COPY) != 0); trx_bytes = nullptr; break;
         case NGE_DISPLAY: display = static_cast<const NimbusGeDisplay*>(p);
           if(ge_display_audit(f->field))std::fprintf(stderr,"[gedisplay-rec] field %llu seq %llu offset %zu displayfield %llu id %u fb %08x stride %u psm %u\n",(unsigned long long)f->field,(unsigned long long)f->frame_seq,size_t(reinterpret_cast<const uint8_t*>(r)-reinterpret_cast<const uint8_t*>(f)),(unsigned long long)display->field,display->target_id,display->fb_addr,display->stride,display->psm);break;
         case NGE_UNSUPPORTED: st.unsupported_records++; st.approx.unsupported_records++;
@@ -1537,7 +1604,14 @@ struct GeRenderer::Impl {
                    (unsigned long long)f->field, (unsigned long long)st.draws, d.target_id, t->w, t->h, t->s, d.texture_id, d.prim, v1 - v0, x0, y0, x1, y1, area, ge_arg(s, 0xDF), ge_arg(s, 0xDB),
                    ge_arg(s, OP_STST), ge_arg(s, OP_SOP), ge_arg(s, OP_ABE) & 1, ge_arg(s, OP_ATE) & 1, ge_arg(s, OP_STE) & 1, ge_arg(s, OP_ZTE) & 1, v1 > v0 ? verts[v0].color : 0u, cmin, cmax, amin, amax, ge_arg(s, OP_TFUNC), ge_arg(s, OP_LTE) & 1, ge_arg(s, OP_ZMSK) & 1);
     }
-    if (d.texture_id != NIMBUS_GE_NONE && !clear && d.texture_id < ftex.size() && ftex[d.texture_id]) { tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id); st.textures++; }
+    if (d.texture_id != NIMBUS_GE_NONE && !clear && d.texture_id < ftex.size() && ftex[d.texture_id]) {
+      bool stretched = false;   // a kept copy laid over more than it came from, in 2D (kept_small)
+      if ((ftex[d.texture_id]->flags & NGE_TEX_COPY_HINT) && (d.vtype & (1u << 23)) && v1 > v0) {
+        float lo[4] = {1e9f, 1e9f, 1e9f, 1e9f}, hi[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+        for (size_t i = v0; i < v1; i++) { const float q[4] = {verts[i].pos[0], verts[i].pos[1], verts[i].uv[0], verts[i].uv[1]}; for (int k = 0; k < 4; k++) { lo[k] = std::min(lo[k], q[k]); hi[k] = std::max(hi[k], q[k]); } }
+        stretched = (hi[2] - lo[2]) * 1.5f <= hi[0] - lo[0] && (hi[3] - lo[3]) * 1.5f <= hi[1] - lo[1];
+      }
+      tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id, false, stretched); st.textures++; }
     if (area_dump_field && f->field >= area_dump_field && f->field < area_dump_field + 4 && d.texture_id != NIMBUS_GE_NONE && d.texture_id < ftex.size() && ftex[d.texture_id]) { const NimbusGeTexture& tx = *ftex[d.texture_id];
       std::fprintf(stderr, "[areatex] draw#%llu tex %u psm %u swz %u %ux%u bufw %u addr %08x rt_id %u clut_psm %u path %s%s%s%s\n", (unsigned long long)st.draws, d.texture_id, unsigned(tx.psm), unsigned(tx.swizzle), unsigned(tx.w[0]), unsigned(tx.h[0]), unsigned(tx.bufw[0]), unsigned(tx.addr[0]), unsigned(tx.rt_id), unsigned(tx.clut_psm), tb.rtt ? "rtt " : "", tb.reinterpreted ? "reinterp " : "", tb.shadow ? "shadow " : "", (tb.entry && tb.entry->replaced) ? "hd" : ""); }
     if(text_action) {
@@ -1553,6 +1627,7 @@ struct GeRenderer::Impl {
           vertex.uv[0]=fx*float(image.w);vertex.uv[1]=fy*float(image.h);
         }
       }
+      for(size_t i=v0;i<v1;i++)std::memset(verts[i].w,0,sizeof verts[i].w);   // a picture of its own: nothing beside it (ge_edges.cpp)
       tb={};tb.entry=&image;tb.w=image.w;tb.h=image.h;
       if(++st.text_runs_replaced==1)std::fprintf(stderr,"[translation] exact %s %s matched (%zu glyphs)\n",rule.kind==GeTextRuleKind::GlyphRun?"text run":"word quad",rule.id.c_str(),rule.glyphs.size());
     }
@@ -1850,13 +1925,17 @@ struct GeRenderer::Impl {
 
   // TRXKICK. Target -> target: a GPU copy (a blit across internal scales). Bytes into a target (from RAM or VRAM that no target
   // holds): uploaded when the decoder attached them (NGE_TEXTURE flagged NGE_TEX_TRANSFER_SOURCE right before the record).
-  void record_transfer(const NimbusGeFrameHeader* f, const NimbusGeTransfer& x, const NimbusGeTexture* bytes) {
+  void record_transfer(const NimbusGeFrameHeader* f, const NimbusGeTransfer& x, const NimbusGeTexture* bytes, bool from_copy) {
     st.transfers++;
     unsigned sox = 0, soy = 0, dox = 0, doy = 0;
     Target* src = target_at(x.src_addr, &sox, &soy, int(x.bpp));
     Target* dst = target_at(x.dst_addr, &dox, &doy, int(x.bpp));
     if (!dst) { for (auto& [k, t] : targets) { (void)k; if (target_bpp(t->psm) == x.bpp && t->stride && x.dst_addr >= t->fb && x.dst_addr < t->fb + t->stride * x.bpp * t->h) { dst = t.get(); const uint32_t o = (x.dst_addr - t->fb) / x.bpp; dox = o % t->stride; doy = o / t->stride; break; } } }
-    if (!dst) return;   // into a texture / RAM: the decoder already applied it; textures re-read it through their version
+    if (from_copy && opt.persistent_rtt) {
+      unsigned kx = 0, ky = 0; Target* k = kept_at(x.src_addr, x.src_stride, x.bpp, &kx, &ky);
+      if (k && (!src || k->stamp > src->stamp)) { src = k; sox = kx; soy = ky; st.copies_used++; }
+    }
+    if (!dst) { if (src && opt.persistent_rtt) keep_copy(x, src, sox + x.sx, soy + x.sy); return; }   // into a texture / RAM: the decoder already applied it to guest memory; the pixels of a target are kept here
     const unsigned dx = dox + x.dx, dy = doy + x.dy;
     if (src && src->stride == x.src_stride && dst->stride == x.dst_stride) {
       const unsigned sx = sox + x.sx, sy = soy + x.sy;
@@ -2401,7 +2480,7 @@ void GeRenderer::set_options(const GeRenderOptions& o) {
   if(!o.retain_translation_sources){impl_->source_snapshots_.clear();impl_->source_snapshot_bytes_=0;}
   impl_->opt = o;
   impl_->build_row_pipelines();   // FASTROWS: once, on the load path before the boot lock
-  if (rescale) { impl_->targets.clear(); impl_->depths.clear(); impl_->re_pool.clear(); }
+  if (rescale) { impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->re_pool.clear(); }
   if (retier) impl_->textures.clear();
   if (rekey && impl_->texkey_cache) { nge_texkey_cache_free(impl_->texkey_cache); impl_->texkey_cache = nullptr; }
 }
@@ -2418,6 +2497,7 @@ void ge_predecode(const NimbusGeFrameHeader* f, size_t bytes, GePreFrame& out) {
   if (!f || (f->flags & NGE_FRAME_REPEAT) || nimbus_ge_frame_validate(f, bytes)) return;
   out.validated = true;
   std::vector<const NimbusGeState*> states; const NimbusGeState* cur = nullptr;
+  thread_local std::vector<PieceDraw> pieces; pieces.clear();
   for (const NimbusGeRecord* r = nimbus_ge_first(f); r; r = nimbus_ge_next(f, r)) {
     const void* p = nimbus_ge_payload(r);
     if (r->kind == NGE_STATE) { auto* sp = static_cast<const NimbusGeState*>(p); if (sp->id >= states.size()) states.resize(size_t(sp->id) + 1, nullptr); states[sp->id] = sp; cur = sp; }
@@ -2426,10 +2506,16 @@ void ge_predecode(const NimbusGeFrameHeader* f, size_t bytes, GePreFrame& out) {
       const NimbusGeState* s = d.state_id < states.size() ? states[d.state_id] : nullptr; Topology topo = Topology::Triangles; FetchStats fs;
       if (s && fetch_draw(f, d, *s, 0, &out.verts, &out.indices, &topo, &fs)) {   // FIX17: Bezier/spline patches are pre-decoded too (they were all marked ok=0 here, so record_draw skipped every patch: the stage floor tiles of Another Road)
         pd.nv = uint32_t(out.verts.size()) - pd.v0; pd.ni = uint32_t(out.indices.size()) - pd.i0; pd.topo = uint8_t(topo); pd.ok = 1; pd.vertices_in = fs.vertices_in;
+        if (d.vtype & (1u << 23)) {   // 2D: no skinning, so w is free for the marks of pictures that are drawn finer than the PSP draws them (ge_edges.cpp)
+          if (d.vtype & (3u << 9)) for (size_t i = pd.v0; i < out.verts.size(); i++) std::memset(out.verts[i].w, 0, sizeof out.verts[i].w);
+          if (d.kind == NGE_DRAW_PRIM && topo == Topology::Triangles && d.texture_id != NIMBUS_GE_NONE && !(d.clear & 0x80) && (ge_arg(*s, OP_TFLT) & 0x101))   // linear filtering only
+            pieces.push_back({pd.v0, pd.nv, pd.i0, pd.ni, d.texture_id, d.target_id});
+        }
       } else { out.verts.resize(pd.v0); out.indices.resize(pd.i0); pd.ok = 0; }
       out.draws.push_back(pd);
     }
   }
+  if (!pieces.empty()) mark_piece_edges(pieces.data(), pieces.size(), out.verts, out.indices);
 }
 const wgpu::Texture& GeRenderer::picture() const { return impl_->picture; }
 const wgpu::TextureView& GeRenderer::picture_view() const { return impl_->picture_view; }
@@ -2446,7 +2532,7 @@ const GeFrameStats& GeRenderer::stats() const {
   return st;
 }
 void GeRenderer::reset() {
-  impl_->targets.clear(); impl_->depths.clear(); impl_->textures.clear(); impl_->re_pool.clear(); impl_->picture = nullptr; impl_->picture_view = nullptr;
+  impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->textures.clear(); impl_->re_pool.clear(); impl_->picture = nullptr; impl_->picture_view = nullptr;
   for (auto& p : impl_->pics) p = nullptr; for (auto& v : impl_->pic_views) v = nullptr;
   impl_->text_plan_=GeTextRunPlan{};impl_->text_images_.clear();
   impl_->source_snapshots_.clear();impl_->source_snapshot_bytes_=0;

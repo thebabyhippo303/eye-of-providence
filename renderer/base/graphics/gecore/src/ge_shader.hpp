@@ -128,7 +128,8 @@ fn lit(wp: vec3f, n: vec3f, cv: vec4f) -> array<vec4f, 2> {
     let x = v.pos.x * u.tgt.z - 1.0;
     let y = 1.0 - v.pos.y * u.tgt.w;
     o.pos = vec4f(x, y, clamp(v.pos.z / 65535.0, 0.0, 1.0), 1.0);
-    o.color = col; o.fcolor = col; o.spec = vec4f(0.0); o.fspec = vec4f(0.0);
+    o.color = col; o.fcolor = col;
+    o.spec = v.w1; o.fspec = v.w0 * u.texinfo.zwzw;   // nothing is lit here: the two outputs carry the marks of inside_piece() (ge_edges.cpp)
     o.uvq = vec3f(v.uv * u.texinfo.zw, 1.0);
     o.fogz = vec2f(1.0, v.pos.z);
     return o;
@@ -231,8 +232,20 @@ fn pack_level(uv:vec2f,base:vec2u,repeat:vec2<bool>,level:u32,linear:bool)->vec4
   let b=mix(pack_texel(lo+vec2i(0,1),size,repeat,i32(level)),pack_texel(lo+vec2i(1),size,repeat,i32(level)),f.x);
   return mix(a,b,f.y);
 }
+// A 2D picture cut out of a texture and drawn finer than the PSP draws it (ge_edges.cpp): its samples stay as far inside the cut as the
+// PSP's own outermost pixels, so linear filtering brings in nothing from the letter next to it. piece = the cut, edge = how far inside
+// (texels of the texture that is bound: half a texel of an HD texture is less than half of the original's), all 0 = nothing to keep.
+fn inside_piece(uv: vec2f, piece: vec4f, edge: vec4f) -> vec2f {
+  if (all(edge == vec4f(0.0))) { return uv; }
+  var texels = vec2f(textureDimensions(tex, 0));
+  if (row_padded_pack()) { texels = round(texels * u.rtrect.xy); }
+  if (has(F_RTT)) { texels *= abs(u.rtrect.zw); }
+  let first = piece.xy + edge.xy / texels; let last = piece.zw - edge.zw / texels; let middle = (piece.xy + piece.zw) * 0.5;
+  return clamp(uv, min(first, middle), max(last, middle));
+}
 fn shade(i: VOut) -> vec4f {
   var uv = i.uvq.xy / i.uvq.z;
+  if (has(F_THROUGH) && u.extra.y > 1u) { uv = inside_piece(uv, i.fspec, i.spec); }
   var t: vec4f;
   if (row_padded_pack()) {
     let logical=uv*abs(u.rtrect.zw);let base=vec2u(round(vec2f(textureDimensions(tex,0))*u.rtrect.xy));
@@ -401,8 +414,9 @@ fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
 @fragment fn fs_blit_aa(i: BOut) -> @location(0) vec4f {
   let d = vec2f(textureDimensions(bsrc)); let px = 1.0 / d;
   let c = textureSample(bsrc, bsmp, i.uv).rgb;
-  let n = textureSample(bsrc, bsmp, i.uv + vec2f(0.0, -px.y)).rgb; let s = textureSample(bsrc, bsmp, i.uv + vec2f(0.0, px.y)).rgb;
-  let w = textureSample(bsrc, bsmp, i.uv + vec2f(-px.x, 0.0)).rgb; let e = textureSample(bsrc, bsmp, i.uv + vec2f(px.x, 0.0)).rgb;
+  let first = rect.xy + px * 0.5; let last = rect.xy + rect.zw - px * 0.5;   // the picture only: what lies beside it in the target is black and drew a dark line around it
+  let n = textureSample(bsrc, bsmp, clamp(i.uv + vec2f(0.0, -px.y), first, last)).rgb; let s = textureSample(bsrc, bsmp, clamp(i.uv + vec2f(0.0, px.y), first, last)).rgb;
+  let w = textureSample(bsrc, bsmp, clamp(i.uv + vec2f(-px.x, 0.0), first, last)).rgb; let e = textureSample(bsrc, bsmp, clamp(i.uv + vec2f(px.x, 0.0), first, last)).rgb;
   let lc = luma(c); let lmin = min(lc, min(min(luma(n), luma(s)), min(luma(w), luma(e)))); let lmax = max(lc, max(max(luma(n), luma(s)), max(luma(w), luma(e))));
   let contrast = lmax - lmin;
   if (contrast < 0.12) { return vec4f(c, 1.0); }
@@ -633,6 +647,11 @@ struct B { o: vec4u, r: vec4f };   // src origin xy, dst origin zw (scaled pixel
 }
 @fragment fn fs_sblit(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let d = floor(pos.xy) - vec2f(b.o.zw);
+  if (b.r.z > 0.5) {   // a picture made smaller: what lies in the middle of each new pixel (between four of the old ones at an even scale)
+    let p = vec2f(b.o.xy) + (d + 0.5) * b.r.x - 0.5; let i = vec2i(floor(p)); let f = p - floor(p);
+    let top = mix(textureLoad(bsrc, i, 0), textureLoad(bsrc, i + vec2i(1, 0), 0), f.x);
+    return mix(top, mix(textureLoad(bsrc, i + vec2i(0, 1), 0), textureLoad(bsrc, i + vec2i(1, 1), 0), f.x), f.y);
+  }
   let s = vec2i(vec2f(b.o.xy) + floor(d * b.r.x));
   return textureLoad(bsrc, s, 0);
 }

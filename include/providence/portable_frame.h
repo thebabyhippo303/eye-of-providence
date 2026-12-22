@@ -101,7 +101,9 @@ typedef struct NimbusGeTexture {            /* 200 bytes */
  * record that follows it (w x h texels of bpp bytes, tightly packed rows in level 0); no draw references it.
  * NimbusGeTexture.reserved0 (GECORE-2, only with the decoder's texture_dedupe on): low 32 bits of the CLUT content hash | 1, so a
  * renderer can key a CLUT texture whose bytes were omitted; 0 otherwise. */
-enum { NGE_TEX_RT_HINT = 1, NGE_TEX_TRANSFER_SOURCE = 2 };
+/* NGE_TEX_COPY_HINT: this memory received a copy out of video memory (an NGE_TRANSFER) and nothing has written to it since. If the source
+ * was a target, its pixels exist only in the renderer: it should use the picture it kept of that copy. The bytes are still attached. */
+enum { NGE_TEX_RT_HINT = 1, NGE_TEX_TRANSFER_SOURCE = 2, NGE_TEX_COPY_HINT = 4 };
 
 /* A primitive batch. Vertex bytes are copied exactly as the GE would read them (VTYPE layout), covering every vertex the
  * draw references (index_min..index_max when indexed). Bezier/spline patches carry control points; the renderer
@@ -135,7 +137,8 @@ enum { NGE_CLEAR_COLOR = 1, NGE_CLEAR_STENCIL = 2, NGE_CLEAR_DEPTH = 4 };
 
 /* NimbusGeRecord.flags of an NGE_TRANSFER: the source pixels travel in the NGE_TEXTURE record (NGE_TEX_TRANSFER_SOURCE) just
  * before it (decoder option transfer_bytes: transfers whose destination is VRAM). */
-enum { NGE_TRANSFER_HAS_BYTES = 1 };
+/* NGE_TRANSFER_FROM_COPY: the source is memory that still holds an earlier copy out of video memory (see NGE_TEX_COPY_HINT). */
+enum { NGE_TRANSFER_HAS_BYTES = 1, NGE_TRANSFER_FROM_COPY = 2 };
 typedef struct NimbusGeTransfer {           /* 32 bytes */
   uint32_t src_addr, src_stride, dst_addr, dst_stride;
   uint16_t sx, sy, dx, dy, w, h;

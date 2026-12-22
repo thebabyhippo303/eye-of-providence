@@ -17,7 +17,7 @@ add_library(nimbus_ge_texlib STATIC ${GE_SRC}/tex_decode.c ${GE_SRC}/tex_key.c $
 target_include_directories(nimbus_ge_texlib PUBLIC ${NIMBUS_PSP_HLE_DIR}/include ${GE_SRC} ${NIMBUS_PSP_CPU_INCLUDE})
 set_target_properties(nimbus_ge_texlib PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 11)
 
-add_library(nimbus_gecore_cpu STATIC src/ge_regs.cpp)
+add_library(nimbus_gecore_cpu STATIC src/ge_regs.cpp src/ge_edges.cpp)
 target_include_directories(nimbus_gecore_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nimbus_gecore_cpu PUBLIC nimbus_ge_texlib)
 target_compile_features(nimbus_gecore_cpu PUBLIC cxx_std_20)

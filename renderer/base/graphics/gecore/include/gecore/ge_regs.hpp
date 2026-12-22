@@ -40,7 +40,7 @@ struct GeVertex {
   float uv[2];         // through: texels; else normalised per format scale (u8 /128, u16 /32768, float raw)
   uint32_t color;      // ABGR8888 (R in the low byte); material ambient when the vertex has none (flag in uniforms)
   float nrm[3];
-  float w[8];          // skinning weights (0 when absent)
+  float w[8];          // skinning weights (0 when absent); through: the marks of mark_piece_edges() (0 when there are none)
 };
 static_assert(sizeof(GeVertex) == 68, "GeVertex layout");
 
@@ -606,6 +606,12 @@ struct FetchStats { uint64_t vertices_in = 0, vertices_out = 0, indices_out = 0;
 bool fetch_draw(const NimbusGeFrameHeader* frame, const NimbusGeDraw& d, const NimbusGeState& s, std::size_t base_vertex,
                 void* out_vertices /* std::vector<GeVertex>* */, void* out_indices /* std::vector<uint32_t>* */, Topology* topo,
                 FetchStats* stats);
+
+// 2D pictures cut out of a texture (ge_edges.cpp): writes into GeVertex::w of each rectangle which part of the texture it shows (u0 v0 u1 v1,
+// texels) and how far inside that part the finer samples of 2x and up must stay (the same four sides, texels, 0 where the picture goes on).
+// `draws`: the frame's textured through-mode triangle draws, in order; their w must be zero. Indices are absolute.
+struct PieceDraw { uint32_t first_vertex, vertex_count, first_index, index_count, texture, target; };
+void mark_piece_edges(const PieceDraw* draws, std::size_t count, std::vector<GeVertex>& vertices, const std::vector<uint32_t>& indices);
 
 // Effective palette etc. are the texture library's job (tex_decode.c); see ge_renderer.cpp.
 }  // namespace nimbus::gecore

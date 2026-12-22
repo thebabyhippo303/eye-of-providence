@@ -43,8 +43,14 @@ typedef struct SentSlot { uint64_t pkey, content_hash; } SentSlot;
 #define HASH_SLOTS 256
 typedef struct HashEnt { uint64_t run, wep, ver, h, chash, cpar; uint32_t addr, size, ok; } HashEnt;
 
+/* Copies out of video memory. What the GE draws exists only in the renderer: guest memory never holds those pixels. When a game copies part of
+ * a target somewhere else and uses it from there, the renderer has to know whether that memory still is the copy, so the last few are
+ * remembered with a checksum of what guest memory got. `addr` is the first pixel; h 0 = free. */
+enum { MAX_COPIES = 8 };
+typedef struct CopyRec { uint32_t addr, stride, w, h, bpp; uint64_t sum, clock, run, wr; int intact; } CopyRec;
 struct NgeDecoder {
   NgeMem mem; NgeOptions opt; NgeStats st;
+  CopyRec copies[MAX_COPIES]; uint64_t copy_clock;   /* not serialized: after a load the checksum decides */
   /* A live producer owns one in-flight list. Keep this state private so the
    * historical capture format can still restore its fixed-size NgeList. */
   uint32_t call_offset[2];
@@ -358,6 +364,43 @@ static const uint8_t* acquire(NgeDecoder* d, uint32_t addr, uint32_t n, uint8_t*
 }
 static int is_vram(uint32_t a) { a &= 0x0FFFFFFFu; return a >= VRAM_BASE && a < 0x08000000u; }
 
+/* ---------- copies out of video memory ---------- */
+static int copy_sum(NgeDecoder* d, const CopyRec* c, uint64_t* sum) {
+  const uint32_t row = c->w * c->bpp, pitch = c->stride * c->bpp; uint8_t* own; int clean;
+  const uint8_t* p = acquire(d, c->addr, pitch * (c->h - 1) + row, &own, &clean); const int ok = p && clean;
+  if (ok) { NgeXxh64 h; nge_xxh64_init(&h, 0xC0B1ull); for (uint32_t y = 0; y < c->h; y++) nge_xxh64_update(&h, p + (size_t)y * pitch, row); *sum = nge_xxh64_digest(&h); }
+  free(own); return ok;
+}
+/* The newest copy that holds the pixel at `addr` and w x h more from there (with its stride and pixel size when stride is given), and that
+ * nothing has written to since. */
+static const CopyRec* copy_held(NgeDecoder* d, uint32_t addr, uint32_t stride, uint32_t bpp, uint32_t w, uint32_t h) {
+  const CopyRec* best = NULL;
+  for (unsigned i = 0; i < MAX_COPIES; i++) {
+    CopyRec* c = &d->copies[i];
+    if (!c->h || addr < c->addr || (best && c->clock < best->clock) || (stride && (stride != c->stride || bpp != c->bpp))) continue;
+    const uint32_t o = (addr - c->addr) / c->bpp, x = o % c->stride, y = o / c->stride;
+    if (x + w > c->w || y + h > c->h) continue;
+    if (c->run != d->run_epoch || c->wr != d->wr_epoch) {   /* guest memory only changes between runs or by a transfer */
+      uint64_t sum = 0; c->intact = copy_sum(d, c, &sum) && sum == c->sum; c->run = d->run_epoch; c->wr = d->wr_epoch;
+      if (!c->intact) c->h = 0;
+    }
+    if (c->intact) best = c;
+  }
+  return best;
+}
+static void copy_remember(NgeDecoder* d, uint32_t addr, uint32_t stride, uint32_t w, uint32_t h, uint32_t bpp) {
+  if (stride < w || !w || !h) return;
+  CopyRec* c = &d->copies[0];
+  for (unsigned i = 0; i < MAX_COPIES; i++) {
+    CopyRec* e = &d->copies[i];
+    if (e->h && e->addr == addr && e->stride == stride && e->bpp == bpp) { c = e; break; }
+    if (!e->h ? c->h != 0 : c->h && e->clock < c->clock) c = e;
+  }
+  *c = (CopyRec){addr, stride, w, h, bpp, 0, ++d->copy_clock, d->run_epoch, d->wr_epoch, 1};
+  if (!copy_sum(d, c, &c->sum)) c->h = 0;
+}
+
+
 /* xxh64(bytes of [addr, addr+n), seed 0), cached. On a miss the bytes are acquired (pointer returned through *bytes when the caller will need them
  * for the blob; *own is then the malloc'd copy to free, else NULL). *ent is the cache entry holding the hash (NULL when the region could not be read
  * cleanly: faults are re-counted on every use, exactly like the uncached decoder). */
@@ -414,12 +457,14 @@ static uint32_t ensure_texture_full(NgeDecoder* d, uint32_t cmd_addr) {
     ver = (ver ^ v) * NGE_XXP1 + l;
   }
   t.version = ver;
+  if (psm <= 7 && copy_held(d, t.addr[0], 0, 0, 1, 1)) t.flags |= NGE_TEX_COPY_HINT;
   uint64_t clut_hash = indexed && d->clut_bytes ? clut_content_hash(d) : 0;
   NgeXxh64 hs; nge_xxh64_init(&hs, 0x7E57);
   nge_xxh64_update(&hs, &t.psm, 4); nge_xxh64_update(&hs, t.addr, sizeof t.addr); nge_xxh64_update(&hs, t.bufw, sizeof t.bufw);
   nge_xxh64_update(&hs, t.w, sizeof t.w); nge_xxh64_update(&hs, t.h, sizeof t.h); nge_xxh64_update(&hs, &t.clut_shift, 4);
   nge_xxh64_update(&hs, &t.clut_addr, 4); nge_xxh64_update(&hs, &t.clut_entries, 4); nge_xxh64_update(&hs, &t.version, 8);
   nge_xxh64_update(&hs, &clut_hash, 8);
+  if (t.flags & NGE_TEX_COPY_HINT) nge_xxh64_update(&hs, "copy", 4);   /* the same bytes before and after a copy are two different textures */
   uint64_t pkey = nge_xxh64_digest(&hs);
   uint32_t found = NIMBUS_GE_NONE;
   for (uint32_t i = 0; i < d->ntex; i++) if (d->texs[i].pkey == pkey) { found = d->texs[i].id; break; }
@@ -574,18 +619,20 @@ static void do_trxkick(NgeDecoder* d, uint32_t arg, uint32_t cmd_addr) {
   NimbusGeTransfer t = {sb, ss, db, ds, (uint16_t)sx, (uint16_t)sy, (uint16_t)dx, (uint16_t)dy, (uint16_t)w, (uint16_t)h, bpp};
   (void)cmd_addr;
   if (!d->mem.write) { unsupported(d, 0xEA, arg, cmd_addr); return; }
+  const int from_copy = copy_held(d, (sb + (sy * ss + sx) * bpp) & 0x0FFFFFFFu, ss, bpp, w, h) != NULL;
   d->wr_epoch++;                                  /* any cached content hash may now be stale */
   for (uint32_t y = 0; y < h; y++) {
     uint32_t sa = (sb + ((sy + y) * ss + sx) * bpp) & 0x0FFFFFFFu, da = (db + ((dy + y) * ds + dx) * bpp) & 0x0FFFFFFFu;
     if (mem_read(d, sa, row, w * bpp)) break;
     if (d->mem.write(d->mem.user, da, row, w * bpp)) { d->st.mem_faults++; break; }
   }
+  if (is_vram(sb) || from_copy) copy_remember(d, (db + (dy * ds + dx) * bpp) & 0x0FFFFFFFu, ds, w, h, bpp);
   d->now_ns += (uint64_t)w * h * bpp * d->opt.cost_byte_ns;
   ensure_state(d, d->reg[0x55]);
   /* GECORE-2: a transfer INTO VRAM may land in a live render target; the renderer has no guest memory, so the source pixels travel
    * with it: an NGE_TEXTURE (flags NGE_TEX_TRANSFER_SOURCE, w x h texels of bpp bytes, packed rows) right before the record, and
    * NGE_TRANSFER_HAS_BYTES on the record. Frames without VRAM-destination transfers are byte-identical to before. */
-  unsigned rflags = 0;
+  unsigned rflags = from_copy ? NGE_TRANSFER_FROM_COPY : 0;
   if ((db & 0x0FE00000u) == 0x04000000u && (size_t)w * h * bpp <= (4u << 20) && d->ntex < MAX_TEXTURES) {
     size_t n = (size_t)w * h * bpp; uint8_t* px = (uint8_t*)malloc(n); int ok = px != NULL;
     for (uint32_t y = 0; ok && y < h; y++) {
@@ -599,7 +646,7 @@ static void do_trxkick(NgeDecoder* d, uint32_t arg, uint32_t cmd_addr) {
       tx.psm = bpp == 4 ? 3 : 0; tx.levels = 1; tx.addr[0] = (sb + (sy * ss + sx) * bpp) & 0x0FFFFFFFu; tx.bufw[0] = (uint16_t)w; tx.w[0] = (uint16_t)w; tx.h[0] = (uint16_t)h;
       tx.level_blob_off[0] = off; tx.level_blob_bytes[0] = (uint32_t)n; tx.rt_id = NIMBUS_GE_NONE; tx.flags = NGE_TEX_TRANSFER_SOURCE;
       tx.id = d->next_tex++;
-      rec_add(d, NGE_TEXTURE, 0, &tx, sizeof tx); rflags = NGE_TRANSFER_HAS_BYTES;
+      rec_add(d, NGE_TEXTURE, 0, &tx, sizeof tx); rflags |= NGE_TRANSFER_HAS_BYTES;
     }
     free(px);
   }
