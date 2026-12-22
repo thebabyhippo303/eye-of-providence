@@ -11,6 +11,9 @@
 namespace nimbus::gecore {
 
 float ge_float24(uint32_t a) { uint32_t b = a << 8; float f; std::memcpy(&f, &b, 4); return f; }
+// The GE has no infinity and no "not a number": with every exponent bit set a value is just very large. Games count on it for fog
+// that must not show: OutRun 2006 divides 0 by 0 for its sky and sea, and two huge negative values multiply to full colour.
+static float ge_fog(uint32_t a) { return (a & 0x7F8000u) != 0x7F8000u ? ge_float24(a) : (a & 0x800000u) ? -1e18f : 1e18f; }
 float ge_bits_float(uint32_t b) { float f; std::memcpy(&f, &b, 4); return f; }
 
 bool PipelineKey::operator==(const PipelineKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
@@ -125,7 +128,7 @@ void interpret_impl(const NimbusGeState& s, const NimbusGeDraw& d, Topology topo
   u->misc[0] = ge_f(s, OP_SPOW);
   u->envmap[0] = ge_arg(s, OP_TEMM) & 3; u->envmap[1] = (ge_arg(s, OP_TEMM) >> 8) & 3; u->envmap[2] = ge_arg(s, OP_CMAT) & 7;
   // fog
-  if (!through && on(s, OP_FGE) && !clear) { flags |= F_FOG; u->fog[0] = ge_f(s, OP_FFAR); u->fog[1] = ge_f(s, OP_FDIST); }
+  if (!through && on(s, OP_FGE) && !clear) { flags |= F_FOG; u->fog[0] = ge_fog(ge_arg(s, OP_FFAR)); u->fog[1] = ge_fog(ge_arg(s, OP_FDIST)); }
   rgb(ge_arg(s, OP_FCOL), 1, u->fog_color);
   // texture function
   const uint32_t tfunc = ge_arg(s, OP_TFUNC);

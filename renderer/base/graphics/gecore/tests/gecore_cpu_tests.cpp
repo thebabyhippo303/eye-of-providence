@@ -258,6 +258,23 @@ int main() {
     W(s, 0x1D, 1); W(s, 0x9B, 1); interpret_draw(s, d3, Topology::Triangles, true, 512, 272, 0, 0, &k, &u, &fx, &ap); CHECK(k.cull == 2);
     W(s, 0x9B, 0); interpret_draw(s, d3, Topology::Triangles, true, 512, 272, 0, 0, &k, &u, &fx, &ap); CHECK(k.cull == 1);
     d3.prim = 6; interpret_draw(s, d3, Topology::Triangles, true, 512, 272, 0, 0, &k, &u, &fx, &ap); CHECK(k.cull == 0);
+    // Fog that must not show. With every exponent bit set the GE has a huge number, not a "not a number": two of them with the same
+    // sign give full colour at every depth, two with different signs give full fog. Ordinary values stay as they are.
+    auto fog_at = [&](uint32_t end, uint32_t slope, float z) {
+      W(s, 0x1F, 1); W(s, 0xCD, end); W(s, 0xCE, slope); d3.prim = 3;
+      interpret_draw(s, d3, Topology::Triangles, true, 512, 272, 0, 0, &k, &u, &fx, &ap);
+      CHECK((u.flags[0] & F_FOG) != 0);
+      const float f = (u.fog[0] + z) * u.fog[1];      // the shader's sum, before it is limited to 0..1
+      CHECK(f == f && f - f == 0.f);                  // a finite number
+      return f < 0.f ? 0.f : f > 1.f ? 1.f : f;
+    };
+    for (float z : {-1.f, -5000.f, -65535.f}) {
+      CHECK(fog_at(0xFFC000, 0xFFC000, z) == 1.f);    // 0 / 0 twice, as OutRun 2006 sends it for its sky and sea
+      CHECK(fog_at(0x7FC000, 0x7FC000, z) == 1.f && fog_at(0x7F8000, 0x7F8000, z) == 1.f && fog_at(0xFF8000, 0xFF8000, z) == 1.f);
+      CHECK(fog_at(0x7F8000, 0xFF8000, z) == 0.f);
+    }
+    fog_at(0x45E808, 0x392116, -1000.f); CHECK(u.fog[0] == ge_float24(0x45E808) && u.fog[1] == ge_float24(0x392116));
+    W(s, 0x1F, 0);
     CHECK(pipeline_key_hash(k) != 0);
   }
   // ---- GECORE-2: target formats, RMW routing, stencil = alpha, doubled alpha, alpha bounds, primitive bounds ----
