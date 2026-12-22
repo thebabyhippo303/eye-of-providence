@@ -26,6 +26,7 @@
 #include "texture.hpp"
 #include "texture_bytes.hpp"
 #include "texture_convert.hpp"
+#include "xfb_fields.hpp"
 #include "xfb_present.hpp"
 #include "lfx_style.hpp"
 
@@ -956,6 +957,8 @@ const TextureHandle* lookup_xfb_texture(uint32_t physical_address) noexcept {
         o[0] = o[1] = o[2] = 0u; o[3] = 255u;
         o[4] = o[5] = o[6] = 0u; o[7] = 255u;
       }
+  // A movie stored as two TV fields: both shown at once, everything that moves is fringed (Finding Nemo's Pixar logo).
+  if (decoded) weave_fringes_to_even_field(rgba.data(), width, height);
   if (static int tz = NIMBUS_DEVENV("AURORA_TRACE_XFB") ? 60 : 0; tz > 0 && tz--) {
     uint32_t zero = 0, first_row = height, last_row = 0;
     for (uint32_t y = 0; y < height; ++y) {

@@ -106,6 +106,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(eop_loading_screen_test PRIVATE imgui)
   add_test(NAME loading_screen COMMAND eop_loading_screen_test)
 
+  add_executable(eop_test_tv_picture tests/test_tv_picture.cpp)
+  target_compile_features(eop_test_tv_picture PRIVATE cxx_std_20)
+  target_link_libraries(eop_test_tv_picture PRIVATE nimbus_gxcore)
+  add_test(NAME gc_tv_picture COMMAND eop_test_tv_picture)
+
   add_executable(eop_menu_test tests/menu.cpp)
   target_compile_features(eop_menu_test PRIVATE cxx_std_20)
   target_compile_definitions(eop_menu_test PRIVATE NIMBUS_FINAL_RELEASE=1)
