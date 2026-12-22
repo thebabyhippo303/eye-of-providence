@@ -352,6 +352,8 @@ struct SettingsMenu {
  // reads for the running game is not shown; its key stays in settings.ini untouched.
  NetplayView netplay;  // Nimbus Netplay: stats from the host (live_graphics metrics()), the Online page
  int page=0;
+ // A game of the table (input_map.hpp). The looks and shortcuts made for those games start switched off in any other: it is drawn as it is.
+ bool psp_listed()const{return input::game_flags(game_id_text().c_str())!=0;}
  bool psp_game()const{return input_system()==input::System::PSP;} // 1.9 INPUT: the PSP host sets NIMBUS_GAME_ID, it never fills the 8-byte game_id. 2.0 GS B0: exact id table (input_map.hpp), no "ULUS" prefix
  // 1.9 INPUT: which console's buttons this game has (the host sets NIMBUS_GAME_ID; GameCube hosts only fill controls->game_id).
  std::string game_id_text()const{if(const char* e=std::getenv("NIMBUS_GAME_ID");e&&*e)return e;return controls?std::string(controls->game_id,strnlen(controls->game_id,sizeof controls->game_id)):std::string();}
@@ -471,7 +473,7 @@ struct SettingsMenu {
     // 2.0 (CAM's Enhanced chase camera): only a game with kGameChaseCam, only in the Enhanced look; key chase_cam (default 2);
     // The chase camera stepper takes effect on the next field.
     if(chase_cam_game()&&enhanced_look())stepper("Chase camera","chase_cam",1,3,2,"The third-person camera of the Enhanced look",settings.get("pause_in_menu",1)?kOnResume:kNow);}
-   else combo("Energy effects","psp_ki",{{1,"Anime - hot core, banding, bright rim"},{0,"Original"}},1,"How auras and energy attacks are drawn",kIcSpark);
+   else combo("Energy effects","psp_ki",{{1,"Anime - hot core, banding, bright rim"},{0,"Original"}},int(psp_listed()),"How auras and energy attacks are drawn",kIcSpark);
   // The GAME TEXT toggle (the GvG branch's "Text language" section: it was lost when that branch merged the rewritten menu, ced12a69; restored here in the
   // new menu's form, at the END of the PSP picture rows: first on the page, one press with the menu open flipped it). Shown only for a game whose core carries the built-in catalog; the shared menu = Linux, Windows and Android.
    if(psp_builtin_catalog_available){
@@ -1012,7 +1014,7 @@ struct SettingsMenu {
  const psp::Bindings& psp_bindings(){if(psp_rev==input_rev)return psp_b;psp_rev=input_rev;psp_b=psp::Bindings{};
   // The shortcuts are the moves of the games they were made for (input_map.hpp's table). In any other PSP game they would press its buttons by
   // surprise: there they start without a key or button, and each can be given one on this page.
-  if(!input::game_flags(game_id_text().c_str()))for(std::size_t i=0;i<psp::kActions.size();i++)if(psp::kActions[i].macro>=0){psp_b.key[i]=0;psp_b.pad[i]=-1;}
+  if(!psp_listed())for(std::size_t i=0;i<psp::kActions.size();i++)if(psp::kActions[i].macro>=0){psp_b.key[i]=0;psp_b.pad[i]=-1;}
   for(std::size_t i=0;i<psp::kActions.size();i++){const std::string id=psp::kActions[i].id;
    if(const auto it=settings.values.find("pspmap:key:"+id);it!=settings.values.end()){const SDL_Scancode sc=SDL_GetScancodeFromName(it->second.c_str());psp_b.key[i]=sc==SDL_SCANCODE_UNKNOWN?0:int(sc);}
    if(settings.values.count("pspmap:pad:"+id))psp_b.pad[i]=settings.get("pspmap:pad:"+id,-1);}
