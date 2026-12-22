@@ -2735,13 +2735,16 @@ void set_stylize(std::uint8_t cel_mode, std::uint8_t afx_mode) {
 }
 
 // The viewport's shape against a 4:3 frame says how much of the picture it covers. A viewport anchored at the
-// frame's corner that is wider than any real picture (>= 1.9:1: Budokai's 640x224 and 512x224 fields) is the whole
-// low-res field the display scans out as a full 4:3 picture (non-square pixels), not a strip: take it as 4:3.
+// frame's corner whose pixels cannot be square is the whole frame the display scans out as a full 4:3 picture, not a
+// part of it: take it as 4:3. Two kinds: wider than any real picture (>= 1.9:1: Budokai's 640x224 and 512x224 fields),
+// and 512 pixels a line over the full height, which VI stretches to the screen's width (Finding Nemo's 512x480: its
+// 4:3 camera came out as 1.67:1 and the whole game was shown squashed to 16:9).
 // XF viewport words: [0]/[1] half width / -height, [3]/[4] centre incl. the 342 pixel offset (y jitters by half a line).
 static float vote_viewport_shape(const float viewport[6], float vw, float vh) {
   const float vr = vw / vh;
   const bool corner = std::fabs(viewport[3] - vw - 342.f) < 2.f && std::fabs(viewport[4] - vh - 342.f) < 2.f;
-  return (vr >= 1.9f && corner) ? 4.f / 3.f : vr;
+  const bool narrow = std::fabs(vw * 2.f - 512.f) < 2.f && vh * 2.f >= 440.f;
+  return corner && (vr >= 1.9f || narrow) ? 4.f / 3.f : vr;
 }
 
 void vote_widescreen(const float projection[6], const float viewport[6]) {
