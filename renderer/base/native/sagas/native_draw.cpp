@@ -96,6 +96,9 @@ std::uint64_t hash_bytes(const std::uint8_t* p,std::size_t n){
 std::shared_ptr<const std::vector<std::uint8_t>> TexelCache::get(const void* ptr,std::size_t n,std::uint64_t& hash,std::uint64_t epoch){
  const auto* p=static_cast<const std::uint8_t*>(ptr);auto& e=map_[mix(reinterpret_cast<std::uintptr_t>(ptr),n)];e.last_use=++clock_;
  if(epoch&&e.epoch==epoch&&e.ptr==ptr&&e.bytes&&e.bytes->size()==n){hash=e.hash;return e.bytes;}  // checked in this epoch
+ // Guest pages under write tracking: nothing written since the last check, so the bytes are the ones hashed then.
+ if(epoch&&e.watch&&e.ptr==ptr&&e.bytes&&e.bytes->size()==n&&gxcore::gpu_mirror_same(ptr,n,e.watch)){e.epoch=epoch;hash=e.hash;return e.bytes;}
+ e.watch=epoch?gxcore::gpu_mirror_watch(ptr,n):0u;  // before the read: a write during it shows at the next check
  const std::uint64_t check=hash_bytes(p,n);e.epoch=epoch;e.ptr=ptr;
  if(!e.bytes||e.bytes->size()!=n||e.check!=check){
   if(e.bytes)bytes_-=e.bytes->size();

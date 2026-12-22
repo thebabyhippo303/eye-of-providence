@@ -852,7 +852,35 @@ static uint64_t xfb_ram_hash(uint32_t physical_address, uint32_t bytes) noexcept
   const void* data = nullptr;
   uint32_t available = 0;
   if (bytes == 0u || !guest_ram(physical_address, bytes, &data, &available) || data == nullptr) return 0;
-  return XXH3_64bits(data, std::min(bytes, available));
+  // Twice a picture (the copy, then its present) over some 600 KB the game hardly ever writes. With the host's write
+  // tracking a 4 KiB page's hash stands until the page is written, so only written pages are read again; the result is
+  // the hash of the pages' hashes. Without tracking every page is read, as before.
+  struct Page { uint64_t hash; uint32_t stamp; };
+  struct Last { const uint8_t* data = nullptr; uint32_t size = 0, stamp = 0; uint64_t hash = 0; std::vector<Page> pages; };
+  static absl::flat_hash_map<uint32_t, Last> g_last;  // GPU thread
+  const auto* bytes_at = static_cast<const uint8_t*>(data);
+  const uint32_t size = std::min(bytes, available);
+  Last& last = g_last[physical_address];
+  const bool known = last.data == bytes_at && last.size == size;
+  if (known && core::gpu_mirror_same(bytes_at, size, last.stamp)) return last.hash;
+  if (!known) {
+    last.data = bytes_at;
+    last.size = size;
+    last.pages.assign((size + 4095u) / 4096u, Page{0u, 0u});
+  }
+  last.stamp = core::gpu_mirror_watch(bytes_at, size);  // before the read
+  for (uint32_t p = 0; p < last.pages.size(); ++p) {
+    const uint8_t* at = bytes_at + size_t(p) * 4096u;
+    const uint32_t n = std::min(4096u, size - p * 4096u);
+    Page& page = last.pages[p];
+    if (page.stamp != 0u && core::gpu_mirror_same(at, n, page.stamp)) continue;
+    page.stamp = core::gpu_mirror_stamp(at, n);  // before the read
+    page.hash = XXH3_64bits(at, n);
+  }
+  XXH3_state_t state;
+  XXH3_64bits_reset(&state);
+  for (const Page& page : last.pages) XXH3_64bits_update(&state, &page.hash, sizeof page.hash);
+  return last.hash = XXH3_64bits_digest(&state);
 }
 // True when those bytes are all zero: not a picture (zero YUYV is solid green), the game cleared the memory.
 static bool xfb_ram_blank(uint32_t physical_address, uint32_t bytes) noexcept {

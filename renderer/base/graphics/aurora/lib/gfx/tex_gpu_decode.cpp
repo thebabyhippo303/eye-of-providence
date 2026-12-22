@@ -81,7 +81,12 @@ bool is_palette(uint32_t format) { return format == 8u || format == 9u || format
 bool enabled() {
   static const bool on = [] {
     const char* e = std::getenv("SAGAS_GPU_TEXDECODE");
-    return e != nullptr && e[0] == '1';
+    if (e != nullptr && *e != '\0') return e[0] == '1';
+#if defined(__ANDROID__)
+    return false;  // not measured on a handheld yet
+#else
+    return true;
+#endif
   }();
   return on;
 }

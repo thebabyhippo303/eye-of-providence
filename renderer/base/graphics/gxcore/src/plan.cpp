@@ -3120,8 +3120,11 @@ struct Mirror {
   std::vector<std::uint32_t> until;      // per page: the first present at which it may be wanted again
   std::vector<std::uint32_t> armed_at;   // per page: the present it was last armed at
   std::vector<std::uint32_t> wanted;     // pages with st == 1, in the order they were wanted
-  std::thread::id owner{};               // the decode thread (the only one that reads or changes the state above)
+  std::atomic<std::thread::id> owner{};               // the decode thread (the only one that reads or changes the state above)
   std::uint32_t seq = 0;                 // presents seen
+  std::mutex ask_lock;                   // ranges other threads want watched (gpu_mirror_watch), taken at a present
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> asked;
+  std::vector<std::uint8_t> gpu;         // per page: 1 wanted on the GPU, 2 there (else a page is only watched)
   std::uint32_t resident = 0;            // pages with st == 2
   struct {
     std::uint64_t spans = 0, span_bytes = 0, streams = 0, stream_bytes = 0, copied = 0, dropped = 0, uploaded = 0,
@@ -3148,6 +3151,7 @@ bool mirror_wanted() {
 void mirror_drop(std::uint32_t p) {
   Mirror& M = g_mirror;
   M.st[p] = 0u;
+  M.gpu[p] = 0u;
   --M.resident;
   ++M.stats.dropped;
   if (M.seq - M.armed_at[p] > 4096u) M.drops[p] = 0u;
@@ -3158,7 +3162,7 @@ void mirror_drop(std::uint32_t p) {
 void mirror_drop_all() {
   Mirror& M = g_mirror;
   for (std::uint32_t p = 0; p < M.pages; ++p)
-    if (M.st[p] == 2u) { M.st[p] = 0u; ++M.stats.dropped; }
+    if (M.st[p] == 2u) { M.st[p] = 0u; M.gpu[p] = 0u; ++M.stats.dropped; }
   M.resident = 0;
 }
 
@@ -3166,7 +3170,9 @@ void mirror_drop_all() {
 // GPU may read it there); else the caller copies the bytes, and its pages that are free to enter are wanted at the
 // next present. The host sets dirty[p] before a write to p takes effect, and this piece was queued after any write
 // that came before it: a page read here as unchanged holds the bytes the copy would have taken.
-bool mirror_span(std::uint32_t phys, std::uint64_t bytes) {
+// on_gpu false: the caller only wants to know that nothing changed (gpu_mirror_watch), so the pages are armed but not
+// uploaded. One state per page for both: arming twice would hide a write from whoever armed first.
+bool mirror_span(std::uint32_t phys, std::uint64_t bytes, bool on_gpu = true) {
   Mirror& M = g_mirror;
   if (bytes == 0u || std::uint64_t(phys) + bytes > M.size || std::this_thread::get_id() != M.owner) return false;
   const std::uint32_t p0 = phys >> 12, p1 = static_cast<std::uint32_t>((std::uint64_t(phys) + bytes - 1u) >> 12);
@@ -3180,6 +3186,10 @@ bool mirror_span(std::uint32_t phys, std::uint64_t bytes) {
     if (s != 2u) {
       all = false;
       if (s == 0u && static_cast<std::int32_t>(M.seq - M.until[p]) >= 0) { M.st[p] = 1u; M.wanted.push_back(p); }
+      if (on_gpu && M.st[p] == 1u) M.gpu[p] = 1u;
+    } else if (on_gpu && M.gpu[p] != 2u) {  // watched so far: its bytes go up at the next present
+      all = false;
+      if (M.gpu[p] == 0u) { M.gpu[p] = 1u; M.wanted.push_back(p); }
     }
   }
   return all;
@@ -3211,6 +3221,7 @@ void gpu_mirror_attach(const std::uint8_t* ram, std::uint32_t size, const RamTra
   M.pages = M.size >> 12;
   M.t = tracker;
   M.st.assign(M.pages, 0u);
+  M.gpu.assign(M.pages, 0u);
   M.drops.assign(M.pages, 0u);
   M.until.assign(M.pages, 0u);
   M.armed_at.assign(M.pages, 0u);
@@ -3220,6 +3231,46 @@ void gpu_mirror_attach(const std::uint8_t* ram, std::uint32_t size, const RamTra
 bool gpu_mirror_on() { return g_mirror.on.load(std::memory_order_acquire); }
 std::uint32_t gpu_mirror_size() { return g_mirror.size; }
 void gpu_mirror_batch_start() { g_mirror.owner = std::this_thread::get_id(); }
+
+// The newest arming among the range's pages, 0 when one of them is not armed or was written since. Any thread: only the
+// decode thread arms, at a present. It clears armed_at[p] before the arming clears dirty[p] and writes the present's
+// number once the page is protected. So a reader that sees dirty[p] == 0 sees 0 (being armed: a write could still slip
+// by) or that arming's number, and a page armed again after a stamp was taken has a number above the stamp: a page armed
+// and clean is never in the list a present arms, and the next present counts one up.
+static std::uint32_t mirror_newest_arm(const std::uint8_t* host, std::size_t bytes) {
+  Mirror& M = g_mirror;
+  if (!gpu_mirror_on() || bytes == 0u || host < M.ram || host >= M.ram + M.size ||
+      bytes > static_cast<std::size_t>(M.ram + M.size - host)) return 0u;
+  const std::size_t off = static_cast<std::size_t>(host - M.ram);
+  std::uint32_t newest = 0u;
+  for (std::size_t p = off >> 12, last = (off + bytes - 1u) >> 12; p <= last; ++p) {
+    if (__atomic_load_n(&M.t.dirty[p], __ATOMIC_SEQ_CST) != 0u) return 0u;
+    const std::uint32_t at = __atomic_load_n(&M.armed_at[p], __ATOMIC_SEQ_CST);
+    if (at == 0u) return 0u;
+    newest = std::max(newest, at);
+  }
+  return newest;
+}
+bool gpu_mirror_same(const void* host, std::size_t bytes, std::uint32_t stamp) {
+  return stamp != 0u && mirror_newest_arm(static_cast<const std::uint8_t*>(host), bytes) == stamp;
+}
+std::uint32_t gpu_mirror_stamp(const void* host, std::size_t bytes) {
+  return mirror_newest_arm(static_cast<const std::uint8_t*>(host), bytes);
+}
+std::uint32_t gpu_mirror_watch(const void* host, std::size_t bytes) {
+  Mirror& M = g_mirror;
+  const auto* h = static_cast<const std::uint8_t*>(host);
+  if (const std::uint32_t stamp = mirror_newest_arm(h, bytes); stamp != 0u) return stamp;
+  if (!gpu_mirror_on() || bytes == 0u || h < M.ram || h >= M.ram + M.size || bytes > static_cast<std::size_t>(M.ram + M.size - h))
+    return 0u;
+  const auto phys = static_cast<std::uint32_t>(h - M.ram);
+  if (std::this_thread::get_id() == M.owner.load(std::memory_order_relaxed)) mirror_span(phys, bytes, false);
+  else {
+    std::lock_guard lock(M.ask_lock);
+    if (M.asked.size() < 256u) M.asked.emplace_back(phys, static_cast<std::uint32_t>(bytes));
+  }
+  return 0u;
+}
 void gpu_mirror_gpu_present() { g_mirror.gpu_seq.fetch_add(1, std::memory_order_acq_rel); }
 std::uint32_t gpu_mirror_gpu_seq() { return g_mirror.gpu_seq.load(std::memory_order_acquire); }
 
@@ -3250,44 +3301,59 @@ void gpu_mirror_present() {
   if (!gpu_mirror_on() || std::this_thread::get_id() != M.owner) return;
   ++M.seq;
   mirror_stats_tick();
+  {
+    std::lock_guard lock(M.ask_lock);
+    for (const auto& [phys, bytes] : M.asked) mirror_span(phys, bytes, false);
+    M.asked.clear();
+  }
   if (M.wanted.empty()) return;
   // at most 4096 pages (16 MiB) a frame; the rest stays wanted
   std::vector<std::uint32_t> take;
   std::vector<std::uint32_t> keep;
   for (const std::uint32_t p : M.wanted) {
+    if (M.st[p] == 2u && M.gpu[p] == 1u) {  // watched already: only its bytes are missing on the GPU
+      if (take.size() < 4096u) { take.push_back(p); M.gpu[p] = 3u; } else keep.push_back(p);
+      continue;
+    }
     if (M.st[p] != 1u) continue;  // wanted twice
-    if (take.size() < 4096u) take.push_back(p); else keep.push_back(p);
-    M.st[p] = 3u;  // (marker while collecting: not taken twice)
+    if (take.size() < 4096u) { take.push_back(p); M.st[p] = 3u; } else keep.push_back(p);  // (3: not taken twice)
   }
-  for (const std::uint32_t p : keep) M.st[p] = 1u;
   M.wanted.swap(keep);
   std::sort(take.begin(), take.end());
   MirrorUpdate u;
   u.seq = M.seq;
   for (std::size_t i = 0; i < take.size();) {
     std::size_t j = i + 1;
-    while (j < take.size() && take[j] == take[j - 1] + 1u) ++j;
+    const bool armed = M.st[take[i]] == 2u, upload = M.gpu[take[i]] != 0u;
+    while (j < take.size() && take[j] == take[j - 1] + 1u && (M.st[take[j]] == 2u) == armed &&
+           (M.gpu[take[j]] != 0u) == upload) ++j;
     const std::uint32_t first = take[i], count = static_cast<std::uint32_t>(j - i);
     // armed first (dirty = 0, then write-protected), then copied: a write that lands during the copy marks the page
-    // dirty, and the next lookup drops it
-    if (M.t.arm(M.t.user, first, count) != 0) {
+    // dirty, and the next lookup drops it. A page that is armed already is not armed again (that would hide a write
+    // from its watchers); a write to it since then marks it dirty just the same.
+    if (!armed)
+      for (std::uint32_t p = first; p < first + count; ++p) __atomic_store_n(&M.armed_at[p], 0u, __ATOMIC_SEQ_CST);
+    if (!armed && M.t.arm(M.t.user, first, count) != 0) {
       ++M.stats.arm_fail;
-      for (std::size_t k = i; k < take.size(); ++k) M.st[take[k]] = 0u;
+      for (std::size_t k = i; k < take.size(); ++k)
+        if (M.st[take[k]] != 2u) { M.st[take[k]] = 0u; M.gpu[take[k]] = 0u; }
       mirror_drop_all();
       M.on.store(false, std::memory_order_release);  // tracking does not work here: copies only from now on
       break;
     }
-    u.runs.push_back(first);
-    u.runs.push_back(count);
-    const std::size_t at = u.bytes.size();
-    u.bytes.resize(at + std::size_t(count) * 4096u);
-    std::memcpy(u.bytes.data() + at, M.ram + std::size_t(first) * 4096u, std::size_t(count) * 4096u);
-    for (std::uint32_t p = first; p < first + count; ++p) {
-      M.st[p] = 2u;
-      M.armed_at[p] = M.seq;
+    if (upload) {
+      u.runs.push_back(first);
+      u.runs.push_back(count);
+      const std::size_t at = u.bytes.size();
+      u.bytes.resize(at + std::size_t(count) * 4096u);
+      std::memcpy(u.bytes.data() + at, M.ram + std::size_t(first) * 4096u, std::size_t(count) * 4096u);
+      M.stats.uploaded += count;
     }
-    M.resident += count;
-    M.stats.uploaded += count;
+    for (std::uint32_t p = first; p < first + count; ++p) {
+      if (!armed) { M.st[p] = 2u; __atomic_store_n(&M.armed_at[p], M.seq, __ATOMIC_SEQ_CST); }
+      M.gpu[p] = upload ? 2u : 0u;
+    }
+    if (!armed) M.resident += count;
     i = j;
   }
   if (!u.runs.empty()) M.staged.push(std::move(u));

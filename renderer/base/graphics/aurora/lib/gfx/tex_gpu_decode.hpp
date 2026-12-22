@@ -31,7 +31,9 @@ struct Batch {
   uint32_t groupsX = 0, groupsY = 1;
 };
 
-// SAGAS_GPU_TEXDECODE=1 turns the path on (default off while it is being validated).
+// On by default on desktops (SAGAS_GPU_TEXDECODE=0: the CPU decodes; =1: also on Android). The CPU decoder writes one
+// texel at a time: a scene that brings in hundreds of textures at once held the GPU thread for tens of milliseconds a
+// picture. tests/test_gx_texture_decode.cpp compares both decoders byte for byte.
 bool enabled();
 
 // GPU thread, while recording a render pass: create the RGBA8 texture and record its decode on the current pass.

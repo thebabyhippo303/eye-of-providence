@@ -30,7 +30,7 @@ public:
  // within one the game may not rewrite texels a queued draw still reads, and those bytes cannot have changed.
  std::shared_ptr<const std::vector<std::uint8_t>> get(const void* ptr,std::size_t n,std::uint64_t& hash,std::uint64_t epoch=0);
 private:
- struct Entry{std::uint64_t check=0,hash=0;std::shared_ptr<const std::vector<std::uint8_t>> bytes;std::uint64_t last_use=0,epoch=0;const void* ptr=nullptr;};
+ struct Entry{std::uint32_t watch=0;/* gpu_mirror_watch stamp of the last check */std::uint64_t check=0,hash=0;std::shared_ptr<const std::vector<std::uint8_t>> bytes;std::uint64_t last_use=0,epoch=0;const void* ptr=nullptr;};
  std::unordered_map<std::uint64_t,Entry> map_;std::uint64_t clock_=0;std::size_t bytes_=0;
 };
 // Sizes of recent batches (GX thread, owned by the caller): a new batch's deferred geometry reserves this much once

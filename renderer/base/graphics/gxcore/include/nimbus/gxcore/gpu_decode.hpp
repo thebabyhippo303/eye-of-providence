@@ -132,6 +132,13 @@ struct RamTrackerFns {
 void gpu_mirror_attach(const std::uint8_t* ram, std::uint32_t size, const RamTrackerFns& tracker);
 bool gpu_mirror_on();
 std::uint32_t gpu_mirror_size();
+// Any thread: a cheap "did these guest bytes change?" for anything cached from guest RAM (texels, the display copy's
+// memory). gpu_mirror_watch returns 0 while the range is not under write tracking (its pages are asked for; check the
+// bytes), else a stamp: a caller that keeps the stamp it got BEFORE it read the bytes may reuse what it made of them for
+// as long as gpu_mirror_same(stamp) holds.
+std::uint32_t gpu_mirror_watch(const void* host, std::size_t bytes);
+std::uint32_t gpu_mirror_stamp(const void* host, std::size_t bytes);  // the same, without asking for the pages
+bool gpu_mirror_same(const void* host, std::size_t bytes, std::uint32_t stamp);
 void gpu_mirror_batch_start();   // decode thread: a new batch of jobs (mirror lookups belong to this thread)
 void gpu_mirror_present();       // decode thread: at each present, before it is handed on (stages the next pages)
 void gpu_mirror_gpu_present();   // GPU thread: at each present it processes

@@ -2826,6 +2826,21 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   pos+=c.fifo_delta;
   return ok&&!failed;
  }
+ // More than half of a typical game's records write a BP or CP register the value it already holds (every GXSetVtxAttrFmt
+ // sends all its VATs again). run_record + feed_cmd skip those too, after decoding them into a command; this sees them
+ // in the record itself. Same conditions, same counters, same stream position: only pure state registers, a full write
+ // mask, no partial FIFO command waiting.
+ bool skip_repeat(const NimbusGxCmd& c,std::uint64_t& pos){
+  std::uint32_t own;
+  if(c.type==NGX_CP){const unsigned r=c.a&0xFFu;if(!sh_cp_valid[r]||sh_cp[r]!=c.b)return false;own=6u;}
+  else if(c.type==NGX_BP){const unsigned r=c.a&0xFFu;if(r==0xFEu||sh_bp_mask!=0xffffffu||!sh_bp_valid[r]||sh_bp[r]!=(c.b&0xFFFFFFu)||bp_trigger(std::uint8_t(r)))return false;own=5u;}
+  else return false;
+  if(c.fifo_delta<own||sbuf.size()!=sstart||failed)return false;
+  ++typed_records_local;bump(stream_commands);if(own==6u)bump(redundant_cp);else bump(redundant_bp);bump(bytes,std::uint64_t(own));
+  pos+=c.fifo_delta;cmd_end_offset=pos;
+  return true;
+ }
+ static bool quick_skip_on(){static const bool on=[]{const char* e=std::getenv("SAGAS_SKIP_REDUNDANT");return !(e&&std::string(e)=="0")&&!census_on();}();return on;}
  // C18B: a chunk the CPU thread wrote in place: {nc, nw, cap, 0} + NimbusGxCmd[cap] (nc used) + u32[nw]
  void run_typed_res(const std::uint8_t* f,std::size_t n){
   std::uint32_t hd[4]={0,0,0,0};if(n>=16)std::memcpy(hd,f,16);
@@ -2833,14 +2848,16 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   if(n<16||nc>cap||16u+sizeof(NimbusGxCmd)*std::uint64_t(cap)+4u*std::uint64_t(nw)!=n){typed_bad++;fail_at(__LINE__);return;}
   const auto* cmds=reinterpret_cast<const NimbusGxCmd*>(f+16);
   const auto* words=reinterpret_cast<const std::uint32_t*>(f+16+sizeof(NimbusGxCmd)*std::size_t(cap));
-  for(std::uint32_t i=0;i<nc;i++)if(!run_record(cmds[i],words,nw,fifo_consumed))break;
+  const bool quick=quick_skip_on();
+  for(std::uint32_t i=0;i<nc;i++){if(quick&&skip_repeat(cmds[i],fifo_consumed))continue;if(!run_record(cmds[i],words,nw,fifo_consumed))break;}
   typed_records.fetch_add(typed_records_local,std::memory_order_relaxed);typed_records_local=0;
  }
  void run_typed(const std::uint8_t* f,std::size_t n){
   std::uint32_t nc=0,nw=0;if(n>=8){std::memcpy(&nc,f,4);std::memcpy(&nw,f+4,4);}
   if(n<8||8u+sizeof(NimbusGxCmd)*std::uint64_t(nc)+4u*std::uint64_t(nw)!=n){typed_bad++;fail_at(__LINE__);return;}
   const auto* cmds=reinterpret_cast<const NimbusGxCmd*>(f+8);const auto* words=reinterpret_cast<const std::uint32_t*>(f+8+sizeof(NimbusGxCmd)*std::size_t(nc));
-  for(std::uint32_t i=0;i<nc;i++)if(!run_record(cmds[i],words,nw,fifo_consumed))break;
+  const bool quick=quick_skip_on();
+  for(std::uint32_t i=0;i<nc;i++){if(quick&&skip_repeat(cmds[i],fifo_consumed))continue;if(!run_record(cmds[i],words,nw,fifo_consumed))break;}
   typed_records.fetch_add(typed_records_local,std::memory_order_relaxed);typed_records_local=0;
  }
 #if NIMBUS_GX_NO_FIFO
