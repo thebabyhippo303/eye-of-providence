@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include "providence_ui.hpp"     // menu fonts and palette
@@ -80,24 +81,42 @@ struct PerformanceHud {
    const char* v=std::getenv("NIMBUS_CORE_VERSION");if(!v||!*v)return std::string();
    std::string t(v);if(auto sp=t.find(" (");sp!=std::string::npos)t.resize(sp);
    for(auto& ch:t)ch=char(std::toupper((unsigned char)ch));return t;}();return s;}
+ // Normalizes a module path into an uppercase stem so standard library names
+ // (libsagas_live_graphics.so / .dll / .dylib) match uniformly across platforms.
+ static std::string normalize_renderer_label(std::string t){
+  if(auto sl=t.find_last_of("/\\");sl!=std::string::npos)t.erase(0,sl+1);
+  for(auto& ch:t)ch=char(std::toupper((unsigned char)ch));
+  for(const char* ext:{".SO",".DLL",".DYLIB"}){
+   const size_t elen=std::strlen(ext);
+   if(t.size()>elen&&t.compare(t.size()-elen,elen,ext)==0){t.resize(t.size()-elen);break;}
+  }
+  return t;
+ }
+ static bool is_standard_renderer_label(const std::string& label){
+  return label=="LIBSAGAS_LIVE_GRAPHICS"||label=="SAGAS_LIVE_GRAPHICS";
+ }
  // The renderer drawing, like the core: benchmarks name the build under test (SAGAS_HUD_RENDERER, set by the nimbus-bench runners); otherwise the
  // package's label (NIMBUS_RENDERER_VERSION, as the menu's About page shows); otherwise this library's own file name with links resolved
  // (backend-v2-newest.so -> V5R-NOFIFO), so the overlay always says which renderer is playing.
  static const std::string& renderer_label(){static const std::string s=[]{
    const char* b=std::getenv("SAGAS_HUD_RENDERER");if(b&&*b)return std::string(b);
+   if(const char* v=std::getenv("NIMBUS_RENDERER_VERSION");v&&*v){
+    std::string t(v);if(auto sp=t.find(" (");sp!=std::string::npos)t.resize(sp);
+    for(auto& ch:t)ch=char(std::toupper((unsigned char)ch));
+    return t;
+   }
    std::string t;
-   if(const char* v=std::getenv("NIMBUS_RENDERER_VERSION");v&&*v){t=v;if(auto sp=t.find(" (");sp!=std::string::npos)t.resize(sp);}
-   else{void(*self)()=[]{};Dl_info info{};
-    if(dladdr(reinterpret_cast<void*>(self),&info)&&info.dli_fname&&*info.dli_fname){
-     char real[PATH_MAX];
+   void(*self)()=[]{};Dl_info info{};
+   if(dladdr(reinterpret_cast<void*>(self),&info)&&info.dli_fname&&*info.dli_fname){
+    char real[PATH_MAX];
 #if defined(_WIN32)
-     t=nimbus_host_fullpath(info.dli_fname,real,sizeof real)?real:info.dli_fname;
+    t=nimbus_host_fullpath(info.dli_fname,real,sizeof real)?real:info.dli_fname;
 #else
-     t=realpath(info.dli_fname,real)?real:info.dli_fname;
+    t=realpath(info.dli_fname,real)?real:info.dli_fname;
 #endif
-     if(auto sl=t.rfind('/');sl!=std::string::npos)t.erase(0,sl+1);
-     if(t.size()>3&&t.compare(t.size()-3,3,".so")==0)t.resize(t.size()-3);}}
-   for(auto& ch:t)ch=char(std::toupper((unsigned char)ch));return t;}();return s;}
+    t=normalize_renderer_label(std::move(t));
+   }
+   return t;}();return s;}
 
  // Draw from live host samples. Unreported values are distinct from measured zero.
  void draw(const HudMetrics& m){
@@ -112,7 +131,7 @@ struct PerformanceHud {
   // label and an explicit benchmark label verbatim in a development build.
   const bool show_core=kHudBuildIdentity&&!core_label().empty();
   const bool show_renderer=kHudBuildIdentity&&!renderer_label().empty()&&
-     renderer_label()!="LIBSAGAS_LIVE_GRAPHICS"&&renderer_label()!="SAGAS_LIVE_GRAPHICS";
+     !is_standard_renderer_label(renderer_label());
   const bool simple=!show_core&&!show_renderer&&!m.np_active&&!loads&&!maximum&&!frametime&&
                     !vi&&!resolution&&m.interp_fps<0&&!(fps&&speed);
 

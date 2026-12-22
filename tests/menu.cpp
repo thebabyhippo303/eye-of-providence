@@ -125,6 +125,18 @@ int main() {
   ui::build_fonts(*io.Fonts,1.f);
   ui::build_fonts(*io.Fonts,2.f);
   check(io.Fonts->Build(),"font atlas");
+  check(PerformanceHud::normalize_renderer_label("/opt/eop/lib/libsagas_live_graphics.so") == "LIBSAGAS_LIVE_GRAPHICS",
+        "linux renderer stem");
+  check(PerformanceHud::normalize_renderer_label("C:\\Users\\test\\bin\\libsagas_live_graphics.dll") == "LIBSAGAS_LIVE_GRAPHICS",
+        "windows renderer backslash dll stem");
+  check(PerformanceHud::normalize_renderer_label("C:/Users/test/bin/sagas_live_graphics.DLL") == "SAGAS_LIVE_GRAPHICS",
+        "windows renderer slash dll stem");
+  check(PerformanceHud::is_standard_renderer_label(
+            PerformanceHud::normalize_renderer_label("C:\\eop\\bin\\libsagas_live_graphics.dll")),
+        "standard windows dll hidden");
+  check(!PerformanceHud::is_standard_renderer_label(
+            PerformanceHud::normalize_renderer_label("C:\\eop\\bin\\v5r-nofifo.dll")),
+        "custom windows dll shown");
   for (ImVec2 d : {ImVec2(640,480),ImVec2(1280,720),ImVec2(720,1280),ImVec2(2560,1080)}) {
     for (bool touch : {false,true}) {
       for (int percent : {75,100,200}) menu(d,percent,touch);
