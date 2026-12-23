@@ -13,6 +13,14 @@
 #include <array>
 #include <string>
 #include <chrono>
+#if defined(_WIN32)
+#define NOMINMAX
+#include <cstddef>
+#include <windows.h>
+// Dawn finds vulkan-1.dll only with its directory, as in graphics/gecore/tests/gecore_gpu_util.cpp
+struct DawnInstancePaths { WGPUChainedStruct chain; uint32_t count; const char* const* paths; void* platform; uint32_t validation; bool capture; WGPULoggingCallbackInfo logging; };
+static_assert(sizeof(DawnInstancePaths) == 80 && offsetof(DawnInstancePaths, paths) == 24 && offsetof(DawnInstancePaths, validation) == 40, "Dawn's instance descriptor changed");
+#endif
 namespace aurora::webgpu {wgpu::Device g_device;wgpu::Queue g_queue;wgpu::Instance g_instance;}   // g_instance: AgbNativeLayers::read_times / the compositor's frame dump wait on it (2.2 ROWS-37: the test did not link without it)
 static uint8_t vram[0x18000],pal[1024],oam[1024],io[0x60];
 static void w16(uint8_t* p,unsigned v){p[0]=uint8_t(v);p[1]=uint8_t(v>>8);}
@@ -32,7 +40,13 @@ static int context_tile(void*,const NimbusAgbTileKey* key,NimbusAgbHdTile* out){
 }
 int main(int argc,char** argv){
  bool null=argc>1&&!strcmp(argv[1],"--null");
- const wgpu::InstanceFeatureName feature=wgpu::InstanceFeatureName::TimedWaitAny;const wgpu::InstanceDescriptor id{.requiredFeatureCount=1,.requiredFeatures=&feature};auto instance=wgpu::CreateInstance(&id);aurora::webgpu::g_instance=instance;
+ const wgpu::InstanceFeatureName feature=wgpu::InstanceFeatureName::TimedWaitAny;wgpu::InstanceDescriptor id{.requiredFeatureCount=1,.requiredFeatures=&feature};
+#if defined(_WIN32)
+ char dir[MAX_PATH];const UINT len=GetSystemDirectoryA(dir,MAX_PATH);const std::string system_dir=len&&len<MAX_PATH?std::string(dir,len)+"\\":std::string();const char* const paths[]={system_dir.c_str()};
+ DawnInstancePaths native{};native.chain.sType=WGPUSType_DawnInstanceDescriptor;native.count=1;native.paths=paths;native.validation=2;
+ if(!system_dir.empty())id.nextInChain=reinterpret_cast<const wgpu::ChainedStruct*>(&native);
+#endif
+ auto instance=wgpu::CreateInstance(&id);aurora::webgpu::g_instance=instance;
  wgpu::Adapter adapter;const wgpu::RequestAdapterOptions options{.backendType=null?wgpu::BackendType::Null:wgpu::BackendType::Vulkan};
  auto a=instance.RequestAdapter(&options,wgpu::CallbackMode::WaitAnyOnly,[&](wgpu::RequestAdapterStatus s,wgpu::Adapter v,wgpu::StringView msg){if(s==wgpu::RequestAdapterStatus::Success)adapter=std::move(v);else fprintf(stderr,"adapter: %.*s\n",int(msg.length),msg.data);});instance.WaitAny(a,5000000000);if(!adapter)return 2;
  const wgpu::FeatureName timestamp_feature=wgpu::FeatureName::TimestampQuery;bool timestamps=adapter.HasFeature(timestamp_feature);wgpu::DeviceDescriptor dd;if(timestamps){dd.requiredFeatureCount=1;dd.requiredFeatures=&timestamp_feature;}dd.SetUncapturedErrorCallback([](const wgpu::Device&,wgpu::ErrorType,wgpu::StringView msg){errors++;fprintf(stderr,"GPU: %.*s\n",int(msg.length),msg.data);});

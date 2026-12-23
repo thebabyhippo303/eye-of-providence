@@ -3,6 +3,7 @@
 #pragma once
 // Synthetic fixture, no game assets. Shared by CPU ownership and GPU probes.
 #include "native_draw.hpp"
+#include <algorithm>
 #include <cstring>
 namespace nimbus::sagas::test {
 inline void be_float(std::vector<std::uint8_t>& bytes,float value){

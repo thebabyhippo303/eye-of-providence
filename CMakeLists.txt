@@ -132,6 +132,9 @@ target_link_libraries(eop_session PRIVATE EyeOfProvidence::Renderer)
 add_executable(eop_gx_session_host examples/gx_session_host.c)
 set_target_properties(eop_gx_session_host PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_link_libraries(eop_gx_session_host PRIVATE EyeOfProvidence::Renderer)
+if(MINGW)   # nanosleep lives in the thread library there
+  target_link_libraries(eop_gx_session_host PRIVATE pthread)
+endif()
 if(BUILD_TESTING)
   # The session header's declarations against the renderer's definitions (a mismatch is a compile error).
   add_test(NAME gx_session_signatures COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/gx_session_signatures.py"
