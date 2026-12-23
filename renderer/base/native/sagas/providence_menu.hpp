@@ -6,6 +6,7 @@
 // Arrow keys and the D-pad move, A / Enter selects, B / Backspace returns,
 // and the shoulder buttons or brackets change pages.
 #include "providence_ui.hpp"
+#include "pause_notice.hpp"
 #include "../../include/nimbus/dev_env.hpp"   // 2.2 NOPROF: the stills switches below, NULL in a final release renderer
 #include "local2.hpp"   // 2.2: local2_player() for the quit dialog's wording (a LOCAL 2 PLAYERS window is not online)
 #include <SDL3/SDL_video.h>
@@ -318,9 +319,11 @@ inline void providence_menu_frame(SettingsMenu& m, const HudMetrics& hm) {
   if (m.hud && m.hud->resolution) m.hud->res_text = m.resolution_text();   // the performance overlay's Res row (drawn the next frame)
   if (D.x<=0 || D.y<=0) return;
   st.s=menu_scale(D,m.settings.get("menu_scale",100));
-  if (!m.toast.empty()) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now <= m.toast_until) { const float left = std::chrono::duration<float>(m.toast_until - now).count(); toast(ImGui::GetForegroundDrawList(), m.toast.c_str(), D, std::min(1.f, left / 0.3f)); }
+  const auto now = std::chrono::steady_clock::now();
+  if (!m.toast.empty() && now <= m.toast_until) {
+    const float left = std::chrono::duration<float>(m.toast_until - now).count(); toast(ImGui::GetForegroundDrawList(), m.toast.c_str(), D, std::min(1.f, left / 0.3f));
+  } else {   // a message comes first; the pause notice returns after it
+    toast(ImGui::GetForegroundDrawList(), pause_notice(m.key_paused, m.open || m.end_on, m.netplay.active(), m.hotkey_name("hotkey:pause", "P")).c_str(), D, 1.f);
   }
   const bool just_opened = m.open && !m.was_open; m.was_open = m.open;
   if (m.end_on) draw_end(m, D);   // 2.2 MENU: the session-end reason, until OK (over the menu too)

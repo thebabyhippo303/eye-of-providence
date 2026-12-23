@@ -331,6 +331,7 @@ struct SettingsMenu {
   auto_wide=!auto_wide;auto_streak=0;apply_aspect();if(look!=Look::Classic)show_toast(auto_wide?"Widescreen detected - showing 16:9":"Back to 4:3");}
  // Short message in the top centre (look swaps, binding results, the menu's own confirmations); drawn even with the menu closed (providence_menu_frame).
  std::string toast;std::chrono::steady_clock::time_point toast_until{};
+ bool key_paused=false;   // the Pause key holds the game: a notice stays on the screen until it goes on (pause_notice.hpp)
  void show_toast(const std::string& t){toast=t;toast_until=std::chrono::steady_clock::now()+std::chrono::milliseconds(2500);std::fprintf(stderr,"[menu] %s\n",t.c_str());}
  // Upscaled texture pack: on/off ("texture_pack") and resolution tier ("texture_tier": 0 = follow the internal
  // resolution, else 2/3/4/6...). A tiered pack picks the largest tier not above the wanted one.

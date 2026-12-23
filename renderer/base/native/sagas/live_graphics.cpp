@@ -596,7 +596,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  std::uint64_t menu_redraws=0,menu_partial_flushes=0;
  // Multiplayer: the menu (F1 / the dragon ball) never pauses a netplay session, only single player; a paused
  // side stalls the others (Tag Team 1v1 crashed when one side paused from the menu). The menu still opens over the running game.
- void update_pause(){controls.paused=surface_paused||user_paused||(menu.open&&menu.settings.get("pause_in_menu",1)&&!menu.netplay.active())
+ void update_pause(){menu.key_paused=user_paused;controls.paused=surface_paused||user_paused||(menu.open&&menu.settings.get("pause_in_menu",1)&&!menu.netplay.active())
 #if defined(__ANDROID__)
   ||(touch.edit&&!menu.netplay.active())
 #endif
