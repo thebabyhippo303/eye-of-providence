@@ -1528,7 +1528,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   auto add=[&](const void* d,std::size_t n){if(n)XXH3_64bits_update(st,d,n);};
   add(&p.pipeline,sizeof p.pipeline);add(&p.pixel_constants,sizeof p.pixel_constants);
   const auto* k=reinterpret_cast<const std::uint8_t*>(&p.constants);
-  add(k+offsetof(gc::VertexShaderConstants,projection),sizeof p.constants.projection);
+  add(k+offsetof(gc::VertexShaderConstants,projection),offsetof(gc::VertexShaderConstants,texmatrices)-offsetof(gc::VertexShaderConstants,projection));
   add(k+offsetof(gc::VertexShaderConstants,lights),sizeof(gc::VertexShaderConstants)-offsetof(gc::VertexShaderConstants,lights));
   add(p.viewport,sizeof p.viewport);add(&p.scissor_rect_count,1);add(p.scissor_rects,sizeof(p.scissor_rects[0])*p.scissor_rect_count);
   add(&p.primary.valid,1);add(&p.primary.address,4);add(&p.primary.size,4);add(&p.primary.format,4);add(&p.primary.width,4);add(&p.primary.height,4);

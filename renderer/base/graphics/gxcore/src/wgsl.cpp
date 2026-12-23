@@ -71,6 +71,7 @@ struct VertexNeeds {
   bool tev = false, lit = false;
   bool color1_gen = false, emboss = false, regular = false;  // texgen kinds present
   bool posttransform = false;  // dual-texture post matrices (regular texgens only)
+  bool corrected = false;      // clip position with the pixel-centre and viewport depth correction
   bool lights = false;         // the lights array is read (lit, or an emboss light direction)
   bool nbt = false;            // binormal / tangent inputs (emboss)
   bool color1 = false;         // the color1 varying exists
@@ -95,6 +96,7 @@ VertexNeeds needs_of(const ShaderKey& key) {
     }
   }
   n.posttransform = n.regular && key.dualtex_enabled != 0u;
+  n.corrected = key.dualtex_enabled != 0u;  // the register alone: see clip_position
   n.lights = n.lit || n.emboss;
   n.nbt = n.emboss;
   n.color1 = n.tev || n.color1_gen;
@@ -192,8 +194,10 @@ void matrix_rows(std::string& out) {
     put(out, 1, "let p" + std::to_string(r) + " = vsc.transformmatrices[posidx" + (r ? " + " + std::to_string(r) : "") + "];");
 }
 
-// Clip position. The plain path negates z (GX [-w, 0] to the host's reversed depth); the post-transform path applies
-// the pixel-centre correction (z = w * pcc.w - z * pcc.z, xy sign-flipped by pcc and offset by w * pcc.xy).
+// Clip position. With XF 0x1012 off z is only negated (GX [-w, 0] to the host's reversed depth); with it on, as the SDK
+// sets it at start-up, the pixel-centre correction applies (z = w * pcc.w - z * pcc.z, xy sign-flipped by pcc and
+// offset by w * pcc.xy). The choice must not depend on the rest of the key: games draw a mesh in several passes, one
+// untextured and one textured, and compare their depths, so all of them need the same position.
 void clip_position(std::string& out, const VertexNeeds& n) {
   put(out, 1, "let mpos = vec4f(in.rawpos, 1.0);");
   put(out, 1, "let viewpos = " + vec("vec4f", {dot("p0", "mpos"), dot("p1", "mpos"), dot("p2", "mpos"), "1.0"}) + ";");
@@ -201,7 +205,7 @@ void clip_position(std::string& out, const VertexNeeds& n) {
   for (int r = 0; r < 4; ++r)
     clip += (r ? ", " : "") + dot("vsc.projection[" + std::to_string(r) + "]", "viewpos");
   put(out, 1, clip + ");");
-  if (!n.posttransform) {
+  if (!n.corrected) {
     put(out, 1, "clip.z = -clip.z;");
   } else {
     const std::string pcc = "vsc.pixelcentercorrection";
@@ -211,7 +215,8 @@ void clip_position(std::string& out, const VertexNeeds& n) {
     put(out, 1, "clip.z = clip.w * " + pcc + ".w - clip.z * " + pcc + ".z;");
     put(out, 1, "let depth_roundoff = abs(clip.w) * (2.0 / 16777215.0);");
     put(out, 1, "if (native_z >= -clip.w && native_z <= 0.0 && clip.z >= -depth_roundoff && clip.z <= clip.w + depth_roundoff) { clip.z = clamp(clip.z, 0.0, clip.w); }");
-    put(out, 1, "let pccsign = sign(" + pcc + ".xy * vec2f(1.0, -1.0));");
+    // Zero (no viewport recorded) keeps the axis; sign() would collapse it.
+    put(out, 1, "let pccsign = select(vec2f(1.0), vec2f(-1.0), " + pcc + ".xy * vec2f(1.0, -1.0) < vec2f(0.0));");
     put(out, 1, "clip = vec4f(clip.xy * pccsign, clip.z, clip.w);");
     put(out, 1, "clip = vec4f(clip.xy - clip.w * " + pcc + ".xy, clip.z, clip.w);");
   }
@@ -391,6 +396,8 @@ static std::string draw_shader_wgsl_body(const ShaderKey& key, bool compact_vert
   out += "struct VertexShaderConstants {\n";
   member(out, "posnormalmatrix", "array<vec4f, 6>");
   member(out, "projection", "array<vec4f, 4>");
+  member(out, "pixelcentercorrection", "vec4f");
+  member(out, "viewport_size", "vec4f");
   member(out, "texmatrices", "array<vec4f, " + str(3u * kMaxTexGens) + ">");
   member(out, "transformmatrices", "array<vec4f, 64>");
   // lights + materials (lit, emboss, register material or post-transform draws); then each later member when it or
@@ -402,9 +409,6 @@ static std::string draw_shader_wgsl_body(const ShaderKey& key, bool compact_vert
       member(out, m, "vec4f");
   if (emit_posttransform || palette2)
     member(out, "posttransformmatrices", "array<vec4f, 64>");
-  if (emit_posttransform || palette2)
-    for (const char* m : {"pixelcentercorrection", "viewport_size"})
-      member(out, m, "vec4f");
   if (palette2)
     emitf(out, "    palette: array<vec4f, %u>,\n", kMatrixPaletteBigSlots * kMatrixPaletteRowsPerSlot);
   out += "};\n@group(1) @binding(0) var<uniform> vsc: VertexShaderConstants;\n";

@@ -459,6 +459,88 @@ static int fields(EopContext *ctx, unsigned scale) {
   return bad != 0;
 }
 
+// Games draw one mesh in several passes, an untextured one and a textured one, and compare their depths. Both must
+// compute the same position: a pass drawn over the other with LEQUAL covers it completely, whichever comes first.
+// Tilted quads, because a shift of a fraction of a pixel changes the depth only where the surface has a slope.
+static int passes_match(EopContext *ctx, unsigned scale) {
+  constexpr U kBase = 0x00100000;
+  constexpr unsigned kSize = 40, kBlocksX = 12, kBlocksY = 8, kStep = 52;
+  GcFifo fifo;
+  fifo.setup(kHeight, 582.f);
+  fifo.ram.assign(0x1000, 0); // map 0: an I8 texture of zeros; the TEV passes the rasterised colour
+  fifo.ram_base = kBase;
+  fifo.xf(0x1012, 1); // post-transform texture matrices on, as the SDK sets them
+  fifo.be32(1);
+  fifo.xf(0x500 + 61 * 4, 12);
+  for (unsigned i = 0; i < 12; ++i)
+    fifo.f32(i % 5 == 0 ? 1.f : 0.f);
+  fifo.bp(0x80, 0);
+  fifo.bp(0x84, 0);
+  fifo.bp(0x88, 3u | (3u << 10) | (1u << 20));
+  fifo.bp(0x94, kBase >> 5);
+  fifo.bp(0x30, 3);
+  fifo.bp(0x31, 3);
+  auto textured = [&](bool on) {
+    fifo.set_untextured();
+    if (!on)
+      return;
+    fifo.xf(0x103F, 1);
+    fifo.be32(1);
+    fifo.xf(0x1040, 1);
+    fifo.be32(4); // from the position, three components
+    fifo.xf(0x1050, 1);
+    fifo.be32(61);
+    fifo.bp(0x00, 0x11);
+    fifo.bp(0x28, 0x40);
+  };
+  auto tilted = [&](unsigned x, unsigned y, float dx, float dy, U rgba) {
+    const float px[6] = {0, 1, 1, 0, 1, 0}, py[6] = {0, 0, 1, 0, 1, 1};
+    fifo.buf.push_back(0x90);
+    fifo.buf.push_back(0);
+    fifo.buf.push_back(6);
+    for (int i = 0; i < 6; ++i) {
+      fifo.f32(nx(float(x) + px[i] * kSize));
+      fifo.f32(ny(float(y) + py[i] * kSize));
+      fifo.f32(-.5f + (px[i] - .5f) * dx + (py[i] - .5f) * dy);
+      fifo.be32(rgba);
+    }
+  };
+  constexpr U bg = 0x000000ff, red = 0xff0000ff, green = 0x00ff00ff;
+  textured(false);
+  fifo.quad_ndc(-1, -1, 1, 1, bg);
+  fifo.bp(0x40, 0x17); // LEQUAL, write
+  for (unsigned order = 0; order < 2; ++order)
+    for (unsigned pass = 0; pass < 2; ++pass) {
+      textured((pass ^ order) != 0);
+      for (unsigned row = order; row < kBlocksY; row += 2)
+        for (unsigned col = 0; col < kBlocksX; ++col) {
+          const float dx = (float(col) - 5.5f) * .08f, dy = (float(row) - 3.5f) * .1f;
+          tilted(4 + col * kStep, 16 + row * kStep, dx, dy, pass ? green : red);
+        }
+    }
+  fifo.bp(0x40, 0);
+  fifo.display_copy(kHeight);
+  const auto packet = fifo.seal();
+  std::vector<unsigned char> picture(size_t(kWidth) * kHeight * scale * scale * 4);
+  unsigned w = 0, h = 0;
+  if (!eop_submit(ctx, packet.data(), packet.size()) ||
+      !eop_read_rgba8(ctx, picture.data(), picture.size(), &w, &h) || w != kWidth * scale ||
+      h != kHeight * scale) {
+    std::fprintf(stderr, "Two passes failed. %s\n", eop_last_error());
+    return 1;
+  }
+  size_t first = 0, second = 0;
+  for (size_t i = 0; i < size_t(w) * h; ++i) {
+    const auto *p = picture.data() + i * 4;
+    first += p[0] != 0;
+    second += p[1] == 255 && p[0] == 0;
+  }
+  const size_t want = size_t(kBlocksX) * kBlocksY * kSize * kSize * scale * scale;
+  std::printf("Two passes %ux, %zu of %zu pixels from the second pass, %zu left from the first\n", scale, second,
+              want, first);
+  return first != 0 || second != want;
+}
+
 int main() {
   int failed = 0;
   for (unsigned scale : {1u, 2u, 3u}) {
@@ -467,6 +549,7 @@ int main() {
       std::fprintf(stderr, "%s\n", eop_last_error());
       return 1;
     }
+    failed += passes_match(ctx, scale);
     failed += fields(ctx, scale);
     if (scale < 3) {
       // Revisit the first compression mode on the same context to detect

@@ -326,30 +326,30 @@ static_assert(sizeof(GpuLight) == 80u, "GpuLight: five vec4 rows");
 // The vertex uniform block (bind group 1), vec4 rows in WGSL order. Append only: the GPU side uploads sizeof()
 // bytes, and a palette batch's rows follow them directly.
 //   posnormalmatrix   rows 0-2 current position matrix, 3-5 its normal matrix
+//   pixelcentercorrection  xy NDC shift; z depth scale, w depth bias (declared by every vertex shader)
+//   viewport_size     xy: full viewport width and height
 //   texmatrices       three rows per texgen
 //   transformmatrices XF matrix memory: position matrices in rows 0-29, texture matrices in 30-62; read through
 //                     per-vertex indices
 //   materials         ambient 0, ambient 1, material 0, material 1 (RGBA 0-255)
 //   cached_*          model-space N / T / B of the last vertex that carried them (w unused), for formats without them
 //   posttransformmatrices  dual-tex post-transform matrix memory
-//   pixelcentercorrection  xy NDC shift; z depth scale, w depth bias
-//   viewport_size     xy: full viewport width and height
 struct VertexShaderConstants final {
   float posnormalmatrix[6][4]{}, projection[4][4]{};
+  Float4 pixelcentercorrection{0.f, 0.f, 1.f}, viewport_size{};
   float texmatrices[kMaxTexGens * 3][4]{}, transformmatrices[64][4]{};
   GpuLight lights[8] = {};
   std::int32_t materials[4][4] = {};
   Float4 cached_normal{}, cached_tangent{}, cached_binormal{};
   Slots<Float4, 64> posttransformmatrices{};
-  Float4 pixelcentercorrection{0.f, 0.f, 1.f}, viewport_size{};
 };
 static_assert(sizeof(VertexShaderConstants) == 3376u, "VertexShaderConstants: 211 rows");
-static_assert(offsetof(VertexShaderConstants, transformmatrices) == 544u, "VertexShaderConstants layout");
-static_assert(offsetof(VertexShaderConstants, lights) == 1568u, "VertexShaderConstants layout");
-static_assert(offsetof(VertexShaderConstants, materials) == 2208u, "VertexShaderConstants layout");
-static_assert(offsetof(VertexShaderConstants, cached_normal) == 2272u, "VertexShaderConstants layout");
-static_assert(offsetof(VertexShaderConstants, posttransformmatrices) == 2320u, "VertexShaderConstants layout");
-static_assert(offsetof(VertexShaderConstants, pixelcentercorrection) == 3344u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, transformmatrices) == 576u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, lights) == 1600u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, materials) == 2240u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, cached_normal) == 2304u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, posttransformmatrices) == 2352u, "VertexShaderConstants layout");
+static_assert(offsetof(VertexShaderConstants, pixelcentercorrection) == 160u, "VertexShaderConstants layout");
 
 // The pixel uniform block (bind group 2, TEV path), vec4 rows in WGSL order. Append only.
 //   colors       TEV registers, signed 11 bits: [0] seeds PREV, [1-3] REG0-REG2
