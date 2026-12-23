@@ -37,6 +37,7 @@
 #include "providence_ui.hpp"          // shared controls and typography
 #include "netplay_ui.hpp"
 #include "local2.hpp"             // 2.2 MENU: fast-forward is off in a window of a two-console LOCAL 2 PLAYERS pair (ff_allowed)
+#include "state_files.hpp"        // the list on the Save states page
 #include "psp_texpack_status.h"
 #include "psp_scale_menu.h"   // HD-LIVE-2: PSP pack status for the Textures page (header only; the snapshot is filled by psp_graphics.cpp)
 #include <aurora/compat/controller.h>
@@ -380,7 +381,11 @@ struct SettingsMenu {
  // line to <state folder>/.state-status after serving a request of this menu, "<stamp> <kind> <file>" (PSP / PS2: nimbushost_menu_state_maker.h
  // nms_status; nimbushost-ee.c and nimbushost-agb-native.c menu_state_status). state_request_sent() keeps the line as it was; state_status_tick(),
  // every drawn frame, shows a new line as a toast (up to 15 s after the request; a host without the line shows nothing more, as before).
- std::filesystem::path state_folder()const{const char* sd=std::getenv("NIMBUS_STATE_DIR");return sd&&*sd?utf8_path(sd):std::filesystem::path("user/states");}
+ std::filesystem::path state_folder()const{
+#ifdef _WIN32
+  if(const wchar_t* wd=_wgetenv(L"NIMBUS_STATE_DIR");wd&&*wd)return std::filesystem::path(wd);
+#endif
+  const char* sd=std::getenv("NIMBUS_STATE_DIR");return sd&&*sd?utf8_path(sd):std::filesystem::path("user/states");}
  std::string state_status_line()const{std::ifstream in(state_folder()/".state-status");std::string l;std::getline(in,l);return l;}
  std::chrono::steady_clock::time_point state_wait_until{},state_next_poll{};std::string state_status_before;
  void state_request_sent(){state_status_before=state_status_line();state_wait_until=std::chrono::steady_clock::now()+std::chrono::seconds(15);state_next_poll={};}
@@ -389,9 +394,10 @@ struct SettingsMenu {
   const std::string l=state_status_line();if(l.empty()||l==state_status_before)return;state_wait_until={};
   std::istringstream in(l);std::string stamp,kind;in>>stamp>>kind;
   if(kind=="saved")show_toast("Save state saved");else if(kind=="loaded")show_toast("Save state loaded");
-  else if(kind=="refused")show_toast("This save state needs a different host version.");
+  else if(kind=="refused")show_toast("This save state was made by another version and can't be loaded");
   else if(kind=="damaged")show_toast("This save state could not be loaded");else if(kind=="none")show_toast("No save states yet");
-  else if(kind=="off")show_toast("Save states are off while playing with others");else if(kind=="failed")show_toast("The save state could not be saved");}
+  else if(kind=="off")show_toast("Save states are off while playing with others");else if(kind=="failed")show_toast("The save state could not be saved");
+  else if(kind=="recording")show_toast("Save states are off while the game is recorded or replayed");else if(kind=="unsupported")show_toast("This game has no save states");}
  bool cheats_work()const{return sys()==input::System::GC;}   // cheats_enabled / cheats_gen: nimbushost-ee.c only
  // The pages of the menu by their numbers (providence_menu.hpp kPages): 2 Save states and 6 Cheats exist only where the console has them.
  bool page_listed(int i)const{return i==2?(states_console()||!save_choice.file.empty()):i==6?cheats_work():true;}   // 2 SAVES: the single-player save (every game started by Nimbus) and the save states (every console)
@@ -751,22 +757,28 @@ struct SettingsMenu {
  }
  std::string cheat_path(const char* ext)const{return "user/cheats/"+cheat_id+ext;}
  void cheats_load_file(){
-  cheat_list.clear();std::ifstream in(cheat_path(".ini"));std::string line;int sect=0;std::vector<std::string> enabled;
+  cheat_list.clear();std::ifstream in(utf8_path(cheat_path(".ini")));std::string line;int sect=0;std::vector<std::string> enabled;
   while(std::getline(in,line)){line=trim_s(line);if(line.empty()||line[0]=='#'||line[0]==';')continue;
    if(line[0]=='['){sect=line.rfind("[ActionReplay]",0)==0?1:line.rfind("[ActionReplay_Enabled]",0)==0?2:0;continue;}
    if(sect==1){if(line[0]=='$')cheat_list.push_back({trim_s(line.substr(1)),{},false,{}});else if(!cheat_list.empty())cheat_list.back().lines.push_back(line);}
    else if(sect==2&&line[0]=='$')enabled.push_back(trim_s(line.substr(1)));}
   for(auto& c:cheat_list)for(auto& e:enabled)if(e==c.name)c.on=true;
  }
- void cheats_save_file(){
-  std::filesystem::create_directories("user/cheats");std::ofstream o(cheat_path(".ini"));
-  o<<"# Cheats for "<<cheat_id<<" (Action Replay). Edited from the game menu; INI sections.\n[ActionReplay]\n";
-  for(auto& c:cheat_list){o<<'$'<<c.name<<'\n';for(auto& l:c.lines)o<<l<<'\n';}
-  o<<"[ActionReplay_Enabled]\n";for(auto& c:cheat_list)if(c.on)o<<'$'<<c.name<<'\n';
-  o.close();controls->cheats_gen=controls->cheats_gen+1;
+ // Written whole through a temp file and a rename, as store_save_choice does. When that fails, the page goes back to the list that is stored.
+ bool cheats_save_file(){
+  const auto path=utf8_path(cheat_path(".ini"));auto tmp=path;tmp+=".tmp";std::error_code ec;std::filesystem::create_directories(path.parent_path(),ec);
+  bool ok=false;
+  {std::ofstream o(tmp,std::ios::binary|std::ios::trunc);
+   o<<"# Cheats for "<<cheat_id<<" (Action Replay). Edited from the game menu; INI sections.\n[ActionReplay]\n";
+   for(auto& c:cheat_list){o<<'$'<<c.name<<'\n';for(auto& l:c.lines)o<<l<<'\n';}
+   o<<"[ActionReplay_Enabled]\n";for(auto& c:cheat_list)if(c.on)o<<'$'<<c.name<<'\n';
+   o.close();ok=o.good();}
+  if(ok){std::filesystem::rename(tmp,path,ec);if(ec){std::filesystem::remove(path,ec);std::filesystem::rename(tmp,path,ec);}ok=!ec;}
+  if(!ok){std::filesystem::remove(tmp,ec);cheats_load_file();cheat_msg="The cheat list could not be saved, so nothing was changed. Is the disk full or the folder write-protected?";return false;}
+  controls->cheats_gen=controls->cheats_gen+1;return true;
  }
  void cheats_read_status(){
-  std::ifstream in(cheat_path(".status"));std::string line;
+  std::ifstream in(utf8_path(cheat_path(".status")));std::string line;
   for(auto& c:cheat_list)c.status.clear();
   while(std::getline(in,line)){const auto t=line.find('\t');if(t==std::string::npos)continue;const std::string n=line.substr(0,t);
    for(auto& c:cheat_list)if(c.name==n)c.status=line.substr(t+1);}
@@ -786,7 +798,8 @@ struct SettingsMenu {
   if(add.empty())return "Paste at least one code line.";
   if(cheat_edit>=0&&cheat_edit<(int)cheat_list.size()){auto& c=cheat_list[cheat_edit];c.lines=add[0].lines;c.name=unique_name(add[0].name,cheat_edit);add.erase(add.begin());}
   for(auto& c:add){c.name=unique_name(c.name,-1);cheat_list.push_back(c);}
-  cheats_save_file();cheat_edit=-1;cheat_name[0]=0;cheat_code[0]=0;return {};
+  if(!cheats_save_file())return cheat_msg;   // what was typed stays in the box
+  cheat_edit=-1;cheat_name[0]=0;cheat_code[0]=0;return {};
  }
  void page_cheats(){
   using namespace nui;
@@ -795,18 +808,19 @@ struct SettingsMenu {
   if(id.empty()){note("The game is still starting. Its cheats appear here once it has booted.");return;}
   if(id!=cheat_id){cheat_id=id;cheats_load_file();cheats_read_status();}
   bool master=settings.get("cheats_enabled",0)!=0;
-  if(toggle_row("##cheats_on",kIcCode,"Cheats",master?"On: the checked cheats change the game every frame":"Off: the original game; your list is kept",&master)){settings.set("cheats_enabled",master?1:0);controls->cheats_enabled=master?1:0;}
+  if(multiplayer_now())note("Cheats are off while playing with others. Your list and this switch are kept for playing alone.");
+  if(toggle_row("##cheats_on",kIcCode,"Cheats",multiplayer_now()?"Not used while playing with others":master?"On: the checked cheats change the game every frame":"Off: the original game; your list is kept",&master)){settings.set("cheats_enabled",master?1:0);controls->cheats_enabled=master?1:0;}
   if(std::chrono::steady_clock::now()-cheat_status_read>std::chrono::seconds(1)){cheats_read_status();cheat_status_read=std::chrono::steady_clock::now();}
   int remove=-1;
   for(int i=0;i<(int)cheat_list.size();i++){auto& c=cheat_list[i];ImGui::PushID(i);
    const bool bad=c.status.rfind("not applied",0)==0;
    const Pill pills[]={{c.on?"ON":"OFF",c.on},{"EDIT"},{"DELETE"}};
    const int hit=pill_row("##cheat",kNone,c.name.c_str(),c.status.c_str(),pills,3,bad);
-   if(hit==0){c.on=!c.on;cheats_save_file();}
+   if(hit==0){c.on=!c.on;cheat_msg.clear();if(!cheats_save_file()){ImGui::PopID();break;}}   // the list was read again: `c` is gone
    if(hit==1){cheat_edit=i;std::snprintf(cheat_name,sizeof cheat_name,"%s",c.name.c_str());std::string t;for(auto& l:c.lines)t+=l+"\n";std::snprintf(cheat_code,sizeof cheat_code,"%s",t.c_str());cheat_msg.clear();}
    if(hit==2)remove=i;
    ImGui::PopID();}
-  if(remove>=0){cheat_list.erase(cheat_list.begin()+remove);if(cheat_edit==remove)cheat_edit=-1;cheats_save_file();}
+  if(remove>=0){cheat_list.erase(cheat_list.begin()+remove);if(cheat_edit==remove)cheat_edit=-1;cheat_msg.clear();cheats_save_file();}
   if(cheat_list.empty())note("No cheats yet: add one below.");
   head(cheat_edit>=0?"EDIT A CHEAT":"ADD A CHEAT");
   note("Paste Action Replay codes, one per line: encrypted (XXXX-XXXX-XXXXX) or decrypted (XXXXXXXX YYYYYYYY). A list with $Name lines adds one cheat per name. Codes that change game data work; codes that patch the game's program code cannot run here and are marked in red.");
@@ -842,12 +856,10 @@ struct SettingsMenu {
   {const Btn b[]={{"##ssave","SAVE STATE NOW",true,kIcSave},{"##sload","LOAD THE NEWEST",false,kIcRestore}};const int hit=button_line(b,2);
    if(hit==0){controls->save_request=1;state_request_sent();show_toast("Save state requested");}
    if(hit==1){controls->load_path[0]=0;controls->load_request=1;state_request_sent();show_toast("Loading the newest save state");toggle();}}
-  std::vector<std::filesystem::path> files;std::error_code ec;
-  for(const auto& e:std::filesystem::directory_iterator(state_folder(),ec))if(e.path().extension()==".sgs")files.push_back(e.path());   // the hosts' state folder (state_folder: NIMBUS_STATE_DIR, set by the start or by the PSP / PS2 host, else user/states)
-  std::sort(files.rbegin(),files.rend());
+  const auto files=state_files(state_folder(),game_id_text());   // state_folder: NIMBUS_STATE_DIR, set by the start or by the host, else user/states
   head("SAVED",files.empty()?nullptr:(std::to_string(files.size())+(files.size()==1?" STATE":" STATES")).c_str());
   auto utf8=[](const std::filesystem::path& p){const auto bytes=p.u8string();return std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size());};
-  for(const auto& f:files){const auto path=utf8(f),label=utf8(f.stem());ImGui::PushID(path.c_str());
+  for(const auto& f:files){const auto path=utf8(f.path);const auto& label=f.label;ImGui::PushID(path.c_str());
    if(action_row("##st",kIcSave,label.c_str(),nullptr,"LOAD")){std::snprintf(controls->load_path,sizeof controls->load_path,"%s",path.c_str());controls->load_request=1;state_request_sent();show_toast("Loading "+label);toggle();}
    ImGui::PopID();}
   if(files.empty())note("No save states yet.");
