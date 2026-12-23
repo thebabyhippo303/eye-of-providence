@@ -101,6 +101,13 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(eop_startup_test PRIVATE EOP_NIMBUS_PROFILES=$<BOOL:${EOP_NIMBUS_PROFILES}>)
   add_test(NAME standalone_startup COMMAND eop_startup_test)
 
+  find_package(Threads REQUIRED)
+  add_executable(eop_lost_wakeup_test tests/lost_wakeup.cpp)
+  target_include_directories(eop_lost_wakeup_test PRIVATE renderer/base/include)
+  target_compile_features(eop_lost_wakeup_test PRIVATE cxx_std_20)
+  target_link_libraries(eop_lost_wakeup_test PRIVATE Threads::Threads)
+  add_test(NAME lost_wakeup COMMAND eop_lost_wakeup_test)
+
   add_executable(eop_loading_screen_test tests/loading_screen.cpp)
   target_compile_features(eop_loading_screen_test PRIVATE cxx_std_20)
   target_link_libraries(eop_loading_screen_test PRIVATE imgui)

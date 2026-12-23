@@ -43,7 +43,9 @@ public:
     if (ready()) return true;
     waiters_.fetch_add(1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_seq_cst);  // pairs with notify(): announce, then recheck
-    const std::uint32_t epoch = epoch_.load(std::memory_order_relaxed);
+    // Acquire: ready() has to look after this read. An ARM processor may otherwise do it before: it finds nothing, then
+    // reads the epoch of the notify() that came in between, and sleeps on that one. Nobody wakes it any more.
+    const std::uint32_t epoch = epoch_.load(std::memory_order_acquire);
     if (!ready()) futex_wait(epoch, timeout_ns);
     waiters_.fetch_sub(1, std::memory_order_relaxed);
     return ready();
