@@ -51,6 +51,7 @@ void DrawAssembler::append_binding_bytes(std::vector<std::uint8_t>& out) const {
     const void* pointers[2] = {t.host_data, t.tlut_host_data};
     append_raw(out, words);
     append_raw(out, pointers);
+    append_raw(out, t.host_serial);
   };
   const std::uint32_t head[2] = {cull_all_, bound_array_mask()};
   append_raw(out, head);
@@ -182,6 +183,7 @@ bool DrawAssembler::take_resource(const RenderResourcePacket& r) {
       if (r.host_data != nullptr) {  // a TMEM preload: the bytes of the load, not RAM now
         image.data = const_cast<void*>(r.host_data);
         image.available = r.host_available;
+        t.host_serial = r.host_serial;
       } else if (!resolve_auto(resolver_, r.address, r.size, NIMBUS_GUEST_USE_TEXTURE, &image)) {
         texture_ = t;  // the binding still changes
         return refuse("texture outside guest memory");

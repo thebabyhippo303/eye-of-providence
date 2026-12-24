@@ -58,8 +58,11 @@ struct RenderResourcePacket {
   std::uint32_t tlut_address{}, tlut_format{}, tlut_entries{};              // colour-index images
   std::uint32_t copy_src_x{}, copy_src_y{}, copy_clear{};                   // copies
   // An image the front end already holds the bytes of (a TMEM preload): read these, not guest RAM at `address`.
+  // host_serial names them, a new number for each copy, never 0. They are lent until the draws that sample them are
+  // planned: unlike guest RAM they do not wait for the GPU, and another copy may lie at the same place later.
   const void* host_data{};
   std::uint32_t host_available{};
+  std::uint64_t host_serial{};
 };
 
 // DrawTransform::transform_flags
@@ -127,6 +130,7 @@ struct ConsumedTexture {
   std::uint32_t slot{}, address{}, size{}, format{}, width{}, height{};
   const void* host_data{};  // the image bytes once resolved, host_available of them
   std::uint32_t host_available{};
+  std::uint64_t host_serial{};  // not 0: lent by the front end, gone after the draw is planned (RenderResourcePacket)
   std::uint32_t tlut_address{}, tlut_format{}, tlut_entries{};
   const void* tlut_host_data{};  // the palette bytes once resolved, tlut_host_available of them
   std::uint32_t tlut_host_available{};

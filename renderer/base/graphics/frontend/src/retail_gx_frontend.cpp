@@ -186,23 +186,26 @@ void RetailGxFrontend::on_resource(void* self, const NimbusGxResourceNote* n) {
   r.copy_src_x = n->copy_src_x;
   r.copy_src_y = n->copy_src_y;
   r.copy_clear = n->copy_clear;
-  r.host_data = nullptr;
-  r.host_available = 0u;
+  const bool image = n->kind == NIMBUS_GXN_IMAGE || n->kind == NIMBUS_GXN_DEVICE_IMAGE;
+  if (!image || n->index >= NIMBUS_GXS_TEXMAPS || f.tmem_.empty()) {
+    f.send_packet();
+    return;
+  }
   // A map bound as preloaded (IMAGE1 bit 21; TMEM offset bits 0-14 in 32-byte lines, the odd bank's in IMAGE2)
   // reads TMEM as the preloads left it.
-  if (n->kind == NIMBUS_GXN_IMAGE && n->index < NIMBUS_GXS_TEXMAPS && !f.tmem_.empty()) {
-    const std::uint32_t m = n->index;
-    const std::uint8_t r1 = static_cast<std::uint8_t>(m < 4u ? 0x8Cu + m : 0xACu + m - 4u);
-    const std::uint8_t r2 = static_cast<std::uint8_t>(m < 4u ? 0x90u + m : 0xB0u + m - 4u);
-    const std::uint32_t image1 = f.shadow_.bp.value[r1];
-    if (f.shadow_.bp.set[r1] && ((image1 >> 21) & 1u) != 0u && n->size != 0u) {
-      const auto* image = f.tmem_image((image1 & 0x7FFFu) << 5, (f.shadow_.bp.value[r2] & 0x7FFFu) << 5, n->size,
-                                       n->format == 6u);
-      r.host_data = image->data();
-      r.host_available = static_cast<std::uint32_t>(image->size());
-    }
+  const std::uint32_t m = n->index;
+  const std::uint32_t bank = m < 4u ? m : 0x20u + m - 4u;
+  const std::uint32_t image1 = f.shadow_.bp.value[NIMBUS_GXBP_IMAGE1 + bank];
+  const std::uint32_t image2 = f.shadow_.bp.value[NIMBUS_GXBP_IMAGE2 + bank];
+  TmemCopyRef copy;
+  if (n->kind == NIMBUS_GXN_IMAGE && (image1 & NIMBUS_GXIMAGE1_PRELOADED) != 0u && n->size != 0u) {
+    copy = f.tmem_image((image1 & 0x7FFFu) << 5, (image2 & 0x7FFFu) << 5, n->size, n->format == 6u);
+    r.host_data = copy->bytes.data();
+    r.host_available = static_cast<std::uint32_t>(copy->bytes.size());
+    r.host_serial = copy->serial;
   }
   f.send_packet();
+  f.tmem_hold(m, std::move(copy));  // after the packet: the sink has let go of the map's previous image
 }
 
 // ---- small forwarders ----
@@ -300,7 +303,12 @@ bool RetailGxFrontend::load_bp_value(std::uint8_t reg, std::uint32_t value, std:
   if (reg == NIMBUS_GXBP_GENMODE || reg == NIMBUS_GXBP_MASK || in_map_bank(reg, NIMBUS_GXBP_IMAGE0) ||
       in_map_bank(reg, NIMBUS_GXBP_IMAGE3) || in_map_bank(reg, NIMBUS_GXBP_SETTLUT) ||
       (reg >= NIMBUS_GXBP_COPY_SRC_XY && reg <= NIMBUS_GXBP_COPY_YSCALE && reg != 0x4Cu) ||
-      reg == NIMBUS_GXBP_COPY_GO || reg == NIMBUS_GXBP_TLUT_GO)
+      reg == NIMBUS_GXBP_COPY_GO || reg == NIMBUS_GXBP_TLUT_GO || reg == NIMBUS_GXBP_TMEM_GO)
+    return false;
+  // where a map reads TMEM: only a map that goes to preloaded texels or comes from them is bound again
+  if (in_map_bank(reg, NIMBUS_GXBP_IMAGE1) && ((shadow_.bp.value[reg] | value) & NIMBUS_GXIMAGE1_PRELOADED) != 0u) return false;
+  if (in_map_bank(reg, NIMBUS_GXBP_IMAGE2) &&
+      (shadow_.bp.value[reg - (NIMBUS_GXBP_IMAGE2 - NIMBUS_GXBP_IMAGE1)] & NIMBUS_GXIMAGE1_PRELOADED) != 0u)
     return false;
   last_command_offset_ = frame_fifo_bytes_;
   *value_out = nimbus_gxs_set_bp(&shadow_, reg, value & 0xFFFFFFu);
@@ -414,6 +422,7 @@ bool RetailGxFrontend::build_direct_draw(std::uint8_t command, std::uint16_t cou
   }
   draw.array_input_count = layout.fields;
   snapshot_transform(draw, shadow_, layout, vertices, count);
+  count_draw();
   return true;
 }
 
@@ -611,7 +620,7 @@ void RetailGxFrontend::bp_write(std::uint8_t reg, std::uint32_t value) {
     if (refused <= 8u)
       std::fprintf(stderr, "nimbus: BP write not applied reg=%02x value=%06x (%u)\n", reg, value, refused);
   }
-  if (reg == 0x63u && value != 0u) tmem_preload(value);
+  if (reg == NIMBUS_GXBP_TMEM_GO && value != 0u) tmem_preload(value);
 }
 
 // A TMEM preload (BP 0x63 after the source 0x60 and the even / odd bank lines 0x61 / 0x62): tile count bits 0-14
@@ -646,27 +655,43 @@ void RetailGxFrontend::tmem_preload(std::uint32_t mode) {
 
 // The bytes of a preloaded image as TMEM holds them now, in RAM layout (RGBA8: the even and odd bank lines
 // interleaved again), `size` of them; past the end of TMEM, zeros. One copy per load generation and image.
-const std::vector<std::uint8_t>* RetailGxFrontend::tmem_image(std::uint32_t even, std::uint32_t odd,
-                                                              std::uint32_t size, bool rgba8) {
+RetailGxFrontend::TmemCopyRef RetailGxFrontend::tmem_image(std::uint32_t even, std::uint32_t odd, std::uint32_t size,
+                                                           bool rgba8) {
   constexpr std::uint32_t kTmem = 1u << 20, kLine = 32u;
+  if (!rgba8) odd = 0u;  // only RGBA8 reads the odd bank
   TmemImage& last = tmem_last_;
-  if (last.bytes && last.generation == tmem_generation_ && last.even == even && last.odd == odd &&
+  if (last.copy && last.generation == tmem_generation_ && last.even == even && last.odd == odd &&
       last.size == size && last.rgba8 == rgba8)
-    return last.bytes.get();
-  if (last.bytes) tmem_retired_.push_back(std::move(last.bytes));
-  while (tmem_retired_.size() > 64u) tmem_retired_.pop_front();
-  auto out = std::make_shared<std::vector<std::uint8_t>>(size, std::uint8_t{0});
+    return last.copy;
+  const auto copy = std::make_shared<TmemCopy>();
+  copy->serial = ++tmem_serial_;
+  copy->bytes.assign(size, std::uint8_t{0});
+  std::uint8_t* const out = copy->bytes.data();
+  last = TmemImage{even, odd, size, rgba8, tmem_generation_, copy};
   if (!rgba8) {
-    if (even < kTmem) std::memcpy(out->data(), tmem_.data() + even, std::min(size, kTmem - even));
+    if (even < kTmem) std::memcpy(out, tmem_.data() + even, std::min(size, kTmem - even));
   } else {
     for (std::uint32_t at = 0; at + 2u * kLine <= size && even + kLine <= kTmem && odd + kLine <= kTmem;
          at += 2u * kLine, even += kLine, odd += kLine) {
-      std::memcpy(out->data() + at, tmem_.data() + even, kLine);
-      std::memcpy(out->data() + at + kLine, tmem_.data() + odd, kLine);
+      std::memcpy(out + at, tmem_.data() + even, kLine);
+      std::memcpy(out + at + kLine, tmem_.data() + odd, kLine);
     }
   }
-  last = TmemImage{even, odd, size, rgba8, tmem_generation_, std::move(out)};
-  return last.bytes.get();
+  return copy;
+}
+
+// Map `map` reads `copy` from now on (null: guest RAM).
+void RetailGxFrontend::tmem_hold(std::uint32_t map, TmemCopyRef copy) {
+  TmemBound& bound = tmem_bound_[map];
+  if (bound.copy == copy) return;
+  if (bound.copy && bound.draws != draw_count_) tmem_retired_.push_back(TmemRetired{std::move(bound.copy), draw_count_});
+  bound = TmemBound{std::move(copy), draw_count_};
+}
+
+// A draw goes out: the copies whose maps let go two draws ago have no reader left.
+void RetailGxFrontend::count_draw() {
+  ++draw_count_;
+  while (!tmem_retired_.empty() && tmem_retired_.front().draws + 2u <= draw_count_) tmem_retired_.pop_front();
 }
 
 // ---- the parser ----
@@ -823,6 +848,7 @@ bool RetailGxFrontend::parse_draw(std::uint8_t command, std::span<const std::uin
   packet.draw.vertex_payload_size = static_cast<std::uint32_t>(vertices.size());
   snapshot_transform(packet.draw, shadow_, layout, vertices, count);
   send_packet();
+  count_draw();
   for (std::uint32_t i = 0; i < layout.fields; ++i) {
     const NimbusGxIndexField& f = layout.field[i];
     if (!f.ok || f.array >= NIMBUS_GXS_ARRAYS) return fail("draw with an invalid index field", command, at, {fmt, i});

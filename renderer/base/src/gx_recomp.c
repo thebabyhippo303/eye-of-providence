@@ -418,6 +418,7 @@ static bool latch_copy(NimbusGxCopyRegs* c, u8 reg, u32 v) {
 
 bool nimbus_gxs_bp_command(NimbusGxShadow* gx, u8 reg, u32 value) {
     if (gx == NULL) return false;
+    const u32 before = gx->bp.value[reg];
     value = nimbus_gxs_set_bp(gx, reg, value & 0xFFFFFFu);
     say_state(gx, NIMBUS_GXN_BP, reg, value, 0u, 0u);
     if (reg == NIMBUS_GXBP_GENMODE) { /* every write reports the flag: consumers keep it */
@@ -433,6 +434,18 @@ bool nimbus_gxs_bp_command(NimbusGxShadow* gx, u8 reg, u32 value) {
         return true;
     }
     if (reg_map(reg, NIMBUS_GXBP_IMAGE3, &map)) return rebind_map(gx, map);
+    /* IMAGE1 bit 21: the map reads TMEM as the game preloaded it, at the lines IMAGE1 and IMAGE2 give, and not RAM. A game
+       that goes from such a map to an ordinary one at the address IMAGE3 still holds, or to other lines, writes only these:
+       that is a new image too (Harvest Moon: A Wonderful Life's buildings after their lit windows). */
+    if (reg_map(reg, NIMBUS_GXBP_IMAGE1, &map)) {
+        if (before != value && ((before | value) & NIMBUS_GXIMAGE1_PRELOADED) != 0u) (void)rebind_map(gx, map);
+        return true;
+    }
+    if (reg_map(reg, NIMBUS_GXBP_IMAGE2, &map)) {
+        const u32 image1 = gx->bp.value[map_reg(NIMBUS_GXBP_IMAGE1, map)];
+        if (before != value && (image1 & NIMBUS_GXIMAGE1_PRELOADED) != 0u) (void)rebind_map(gx, map);
+        return true;
+    }
     if (reg_map(reg, NIMBUS_GXBP_SETTLUT, &map)) {
         gx->tex.lut_tmem[map] = (u16)(value & 0x3FFu);
         gx->tex.lut_format[map] = (value >> 10) & 3u;

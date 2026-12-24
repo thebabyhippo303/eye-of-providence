@@ -143,23 +143,31 @@ std::optional<PreparedDraw> PreparedDraw::retain_resources(PreparedDraw owned,Te
    pointer=storage.data();spans[span_count++]={source,size,pointer};return true;
   };
   auto& p=*owned.plan_;
+  // Guest RAM may wait for the decode thread (defer_textures). Bytes the front end lent (host_serial: a TMEM preload) are
+  // gone by then, and their address may hold another texture: they are copied now, and capture_textures() leaves them.
+  const auto capture=[&](gxcore::PlanTexture& t,unsigned slot){
+   if(defer_textures&&t.host_serial==0)return;
+   auto bytes=texels.get(t.data,t.size,t.content_hash);t.data=bytes->data();t.available=t.size;
+   if(defer_textures)owned.tex_owned_[slot]=std::move(bytes);else owned.plan_resources_->shared.push_back(std::move(bytes));
+  };
   for(unsigned i=0;i<8;i++){
    auto& t=p.textures[i];
    if(!t.valid||!(p.texmap_mask&(1u<<i))){t.data=nullptr;t.available=0;t.tlut_data=nullptr;t.tlut_available=0;continue;}
    if(!t.data||!t.size||t.size>t.available)return {};
-   if(!defer_textures){auto bytes=texels.get(t.data,t.size,t.content_hash);t.data=bytes->data();owned.plan_resources_->shared.push_back(std::move(bytes));t.available=t.size;}
+   capture(t,i);
    if(t.has_tlut){if(!retain(t.tlut_data,std::size_t(t.tlut_entries)*2,t.tlut_available,owned.plan_resources_->palettes[i]))return {};t.tlut_available=t.tlut_entries*2;}
   }
   if(p.primary.valid){
    if(!p.primary.data||!p.primary.size||p.primary.size>p.primary.available)return {};
-   if(!defer_textures){auto bytes=texels.get(p.primary.data,p.primary.size,p.primary.content_hash);p.primary.data=bytes->data();owned.plan_resources_->shared.push_back(std::move(bytes));p.primary.available=p.primary.size;}
+   capture(p.primary,8);
    if(p.primary.has_tlut){if(!retain(p.primary.tlut_data,std::size_t(p.primary.tlut_entries)*2,p.primary.tlut_available,owned.plan_resources_->palettes[8]))return {};p.primary.tlut_available=p.primary.tlut_entries*2;}
   }else{p.primary.data=nullptr;p.primary.available=0;p.primary.tlut_data=nullptr;p.primary.tlut_available=0;}
   owned.textures_deferred_=defer_textures;
   return owned;
  }catch(...){return {};}
 }
-// Decode thread: the deferred texel copies (and their content hashes) before the batch reaches the GPU thread.
+// Decode thread: the deferred texel copies (and their content hashes) before the batch reaches the GPU thread. A texture
+// that is owned already (retain_resources) stays as it is.
 bool PreparedDraw::capture_textures(TexelCache& texels){
  if(!textures_deferred_)return true;
  textures_deferred_=false;
@@ -167,10 +175,10 @@ bool PreparedDraw::capture_textures(TexelCache& texels){
   auto& p=*plan_;
   for(unsigned i=0;i<8;i++){
    auto& t=p.textures[i];
-   if(!t.valid||!(p.texmap_mask&(1u<<i))||!t.data)continue;
+   if(!t.valid||!(p.texmap_mask&(1u<<i))||!t.data||tex_owned_[i])continue;
    auto bytes=texels.get(t.data,t.size,t.content_hash,texel_epoch_);t.data=bytes->data();t.available=t.size;tex_owned_[i]=std::move(bytes);
   }
-  if(p.primary.valid&&p.primary.data){auto bytes=texels.get(p.primary.data,p.primary.size,p.primary.content_hash,texel_epoch_);p.primary.data=bytes->data();p.primary.available=p.primary.size;tex_owned_[8]=std::move(bytes);}
+  if(p.primary.valid&&p.primary.data&&!tex_owned_[8]){auto bytes=texels.get(p.primary.data,p.primary.size,p.primary.content_hash,texel_epoch_);p.primary.data=bytes->data();p.primary.available=p.primary.size;tex_owned_[8]=std::move(bytes);}
   return true;
  }catch(...){return false;}
 }
@@ -201,21 +209,21 @@ bool PreparedDraw::try_append(const gxcore::DrawPlan& n,TexelCache& texels){
  auto same_bytes=[](const void* a,const void* b,std::size_t size,std::size_t available){return a&&b&&size<=available&&std::memcmp(a,b,size)==0;};
  // Texels: the captured copy came from the texel cache, so compare through it
  // (sampled check for large textures, as at capture) instead of a full memcmp.
- auto same_texels=[&](const void* a,std::uint64_t a_hash,const void* b,std::size_t size,std::size_t available){
+ auto same_texels=[&](const void* a,std::uint64_t a_hash,const void* b,std::size_t size,std::size_t available,bool same_copy){
   if(!a||!b||size>available)return false;
-  if(a==b)return true;  // the same guest bytes (a batch whose texels are captured later, on the decode thread)
+  if(a==b||same_copy)return true;  // the same guest bytes (a batch whose texels are captured later, on the decode thread), or one lent copy
   if(!a_hash||size<=4096)return std::memcmp(a,b,size)==0;
   std::uint64_t h=0;texels.get(b,size,h);return h==a_hash;};
  if(p.primary.valid){
   if(p.primary.address!=n.primary.address||p.primary.size!=n.primary.size||p.primary.format!=n.primary.format||p.primary.width!=n.primary.width||p.primary.height!=n.primary.height||p.primary.has_tlut!=n.primary.has_tlut||
-     !same_texels(p.primary.data,p.primary.content_hash,n.primary.data,p.primary.size,n.primary.available))return false;
+     !same_texels(p.primary.data,p.primary.content_hash,n.primary.data,p.primary.size,n.primary.available,p.primary.host_serial&&p.primary.host_serial==n.primary.host_serial))return false;
   if(p.primary.has_tlut&&(p.primary.tlut_address!=n.primary.tlut_address||p.primary.tlut_format!=n.primary.tlut_format||p.primary.tlut_entries!=n.primary.tlut_entries||!same_bytes(p.primary.tlut_data,n.primary.tlut_data,std::size_t(p.primary.tlut_entries)*2,n.primary.tlut_available)))return false;
  }
  for(unsigned i=0;i<8;i++)if(p.texmap_mask&(1u<<i)){
   const auto& a=p.textures[i];const auto& b=n.textures[i];
   if(a.valid!=b.valid)return false;if(!a.valid)continue;
   if(a.address!=b.address||a.size!=b.size||a.format!=b.format||a.width!=b.width||a.height!=b.height||a.has_tlut!=b.has_tlut||std::memcmp(&a.sampler,&b.sampler,sizeof(a.sampler))||
-     !same_texels(a.data,a.content_hash,b.data,a.size,b.available))return false;
+     !same_texels(a.data,a.content_hash,b.data,a.size,b.available,a.host_serial&&a.host_serial==b.host_serial))return false;
   if(a.has_tlut&&(a.tlut_address!=b.tlut_address||a.tlut_format!=b.tlut_format||a.tlut_entries!=b.tlut_entries||!same_bytes(a.tlut_data,b.tlut_data,std::size_t(a.tlut_entries)*2,b.tlut_available)))return false;
  }
  for(auto index:n.indices)if(index>=n.vertex_count)return false;

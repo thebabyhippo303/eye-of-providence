@@ -356,7 +356,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   for(unsigned b=0;b<16;b++){char nm[24];std::snprintf(nm,sizeof nm,"bp %02x-%02x",b*16,b*16+15);part(64,nm);}
   for(unsigned b=0;b<16;b++){char nm[24];std::snprintf(nm,sizeof nm,"bpvalid %02x-%02x",b*16,b*16+15);part(16,nm);}
   part(64,"tev colours");part(64,"konst colours");part(8,"vcd");part(3,"vcd/zfreeze flags");part(96,"vat");part(8,"vat valid");
-  part(36,"cached nbt");part(16,"zslope");part(8,"cull/arrays");part(72,"texture");part(8*72,"texmaps");
+  part(36,"cached nbt");part(16,"zslope");part(8,"cull/arrays");part(80,"texture");part(8*80,"texmaps");
   part(36,"xf flags/pn/fmt");part(24,"viewport");part(24,"projection");part(512,"lights");part(16,"light mask");part(36,"chan regs");
   part(256,"xf regs");part(8,"xf reg mask");part(1024,"post matrices");part(64,"post mask");
   if(o!=total){std::fprintf(stderr,"[plan-cache] why: key layout %zu != %zu bytes, diagnostic off\n",o,total);why_parts.clear();why_parts.push_back({0,"?"});return;}

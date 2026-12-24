@@ -54,9 +54,12 @@ enum {                                 /* BP registers */
     NIMBUS_GXBP_COPY_STRIDE = 0x4D,    /* 32-byte units */
     NIMBUS_GXBP_COPY_YSCALE = 0x4E,    /* 9 bits, 256 = 1:1 */
     NIMBUS_GXBP_COPY_GO = 0x52,        /* the copy trigger */
+    NIMBUS_GXBP_TMEM_GO = 0x63,        /* a TMEM preload: 32-byte lines bits 0-14, type bits 15-16; source and lines in 0x60-0x62 */
     NIMBUS_GXBP_TLUT_SRC = 0x64,       /* palette source, 32-byte units */
     NIMBUS_GXBP_TLUT_GO = 0x65,        /* TMEM offset bits 0-9, 16-entry lines bits 10-20: loads the palette */
     NIMBUS_GXBP_IMAGE0 = 0x88,         /* per texmap: size and format (maps 0-3 here, 4-7 at +0x20) */
+    NIMBUS_GXBP_IMAGE1 = 0x8C,         /* per texmap: where the map's even TMEM bank is, and whether the game preloaded it */
+    NIMBUS_GXBP_IMAGE2 = 0x90,         /* per texmap: the odd TMEM bank */
     NIMBUS_GXBP_IMAGE3 = 0x94,         /* per texmap: image address */
     NIMBUS_GXBP_SETTLUT = 0x98,        /* per texmap: palette TMEM offset and format */
     NIMBUS_GXBP_MASK = 0xFE            /* bits the next BP write may change */
@@ -67,6 +70,7 @@ enum {                                 /* copy trigger (BP 0x52) bits */
     NIMBUS_GXCOPY_TO_XFB = 1u << 14, NIMBUS_GXCOPY_INTENSITY = 1u << 15
 };
 #define NIMBUS_GXCOPY_XFB_FORMAT 0xFu  /* the format a copy to the XFB reports */
+#define NIMBUS_GXIMAGE1_PRELOADED (1u << 21) /* IMAGE1: the map samples TMEM as the game loaded it (GXLoadTexObjPreLoaded) */
 
 enum {                                 /* XF word addresses */
     NIMBUS_GXXF_POS = 0x000, NIMBUS_GXXF_TEX = 0x078, NIMBUS_GXXF_NRM = 0x400, NIMBUS_GXXF_POST = 0x500,

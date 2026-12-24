@@ -34,6 +34,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -499,7 +500,26 @@ class GcBackend final : public Backend {
     sink.set_guest_resolver(&guest);
     sink.set_window_adjustments(false);
     sink.set_compact_vertices(options_.compact_vertices);
-    sink.set_plan_observer([](const gx::DrawPlan& d, void* u) { static_cast<std::vector<Event>*>(u)->push_back(Draw{d}); }, &events);
+    // The whole packet is planned before anything is drawn. Texels the front end only lent (PlanTexture::host_serial: a
+    // TMEM preload) are gone by then, so they are kept here, one copy for all the draws that read it.
+    struct Planned {
+      std::vector<Event>& events;
+      std::unordered_map<std::uint64_t, std::vector<std::uint8_t>> lent;
+    } planned{events, {}};
+    sink.set_plan_observer([](const gx::DrawPlan& d, void* u) {
+      auto& to = *static_cast<Planned*>(u);
+      to.events.push_back(Draw{d});
+      gx::DrawPlan& plan = std::get<Draw>(to.events.back()).plan;
+      const auto keep = [&](gx::PlanTexture& t) {
+        if (!t.valid || t.host_serial == 0u || t.data == nullptr) return;
+        const auto [copy, first] = to.lent.try_emplace(t.host_serial);
+        const auto* bytes = static_cast<const std::uint8_t*>(t.data);
+        if (first) copy->second.assign(bytes, bytes + t.available);
+        t.data = copy->second.data();
+      };
+      keep(plan.primary);
+      for (std::uint32_t t = 0; t < 8u; ++t) keep(plan.textures[t]);
+    }, &planned);
     sink.set_copy_observer([](const gx::EfbCopyCommand& c, void* u) { static_cast<std::vector<Event>*>(u)->push_back(Copy{c}); }, &events);
     if (!frontend.write_and_flush({p + kHeaderBytes, fifo}, &sink)) {
       // which top-level command failed: the stream again, one command at a time, through a fresh front end on the same

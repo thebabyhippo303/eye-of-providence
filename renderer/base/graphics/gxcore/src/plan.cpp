@@ -51,6 +51,7 @@ PlanTexture plan_texture(const ar::ConsumedTexture& from, bool valid) {
   r.height = from.height;
   r.data = from.host_data;
   r.available = from.host_available;
+  r.host_serial = from.host_serial;
   r.has_tlut = from.has_tlut;
   r.tlut_address = from.tlut_address;
   r.tlut_format = from.tlut_format;

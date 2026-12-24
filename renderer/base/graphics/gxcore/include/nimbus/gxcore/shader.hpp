@@ -486,6 +486,7 @@ struct PlanTexture final {
   std::uint32_t width{}, height{};
   const void* data{};
   std::uint32_t available{};
+  std::uint64_t host_serial{};  // not 0: the bytes are lent (ConsumedTexture), so a capture copies them at once
   bool has_tlut{};
   std::uint32_t tlut_address{}, tlut_format{}, tlut_entries{};
   const void* tlut_data{};
