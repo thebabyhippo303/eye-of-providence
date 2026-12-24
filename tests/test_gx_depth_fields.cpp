@@ -543,13 +543,12 @@ static int passes_match(EopContext *ctx, unsigned scale) {
   return first != 0 || second != want;
 }
 
-// Before a game draws into a part of the EFB it wipes that part with an opaque rectangle. The console fills each pixel
-// whose center the rectangle covers. At a raised internal resolution all of such a pixel must be filled, or a strip of
-// the old picture stays and is copied into the texture made from the area. RenderWare's own wipe of a 128 x 128 shadow
-// texture is the first case: moved by half a pixel, under a projection of 639 x 527 units. A blended rectangle keeps
-// its edges, since neighbours drawn over the same strip would blend twice.
-static int wipes(EopContext *ctx, unsigned scale) {
-  constexpr U old_picture = 0x131a42ff, wipe = 0xffffffff;
+// The console fills each pixel whose center a rectangle covers. At a raised internal resolution an edge in the outermost
+// pixel of the drawing area must reach the area's border, or a strip of the old picture stays there and is copied into
+// a texture made from that corner. RenderWare's own wipe of a 128 x 128 shadow texture is the first case: moved by half
+// a pixel, under a projection of 639 x 527 units. Edges inside the area stay where they are.
+static int border_edges(EopContext *ctx, unsigned scale) {
+  constexpr U old_picture = 0x131a42ff, paint = 0xffffffff;
   constexpr double kCenter = 1. / 12.; // the console samples at 7/12 of a pixel
   struct Case {
     float x0, y0, x1, y1;
@@ -557,10 +556,11 @@ static int wipes(EopContext *ctx, unsigned scale) {
   };
   const Case cases[] = {
       {.5f * 640 / 639, .5f * 528 / 527, 128.5f * 640 / 639, 128.5f * 528 / 527, false},
-      {160, 8, 224, 72, false},               // on whole pixels
-      {240.3f, 8.8f, 300.8f, 71.3f, false},   // its first row misses the pixel's center
-      {320.5f, 8.5f, 384.5f, 72.5f, true},    // one minus one: the same colour, blended
-      {400.2f, 160.4f, 470.9f, 200.7f, false},
+      {160, 8, 224, 72, false}, // on whole pixels, inside
+      {240.3f, 8.8f, 300.8f, 71.3f, false},
+      {320.5f, 8.5f, 384.5f, 72.5f, true},
+      {500.3f, 400.2f, 639.7f, 479.8f, false}, // the far corner
+      {200.5f, 440.5f, 300.5f, 480.5f, true},  // on the lower border only
   };
   GcFifo fifo;
   fifo.setup(kHeight, 582.f);
@@ -570,7 +570,7 @@ static int wipes(EopContext *ctx, unsigned scale) {
   fifo.quad_ndc(-1.1f, -1.1f, 1.1f, 1.1f, old_picture);
   for (const auto &c : cases) {
     fifo.bp(0x41, c.blended ? 0x18u | 1u | 1u << 5 | 1u << 8 : 0x18u);
-    fifo.quad_ndc(nx(c.x0), ny(c.y1), nx(c.x1), ny(c.y0), wipe);
+    fifo.quad_ndc(nx(c.x0), ny(c.y1), nx(c.x1), ny(c.y0), paint);
   }
   fifo.bp(0x41, 0x18);
   fifo.display_copy(kHeight);
@@ -580,17 +580,18 @@ static int wipes(EopContext *ctx, unsigned scale) {
   if (!eop_submit(ctx, packet.data(), packet.size()) ||
       !eop_read_rgba8(ctx, picture.data(), picture.size(), &w, &h) || w != kWidth * scale ||
       h != kHeight * scale) {
-    std::fprintf(stderr, "Wipes failed. %s\n", eop_last_error());
+    std::fprintf(stderr, "Border edges failed. %s\n", eop_last_error());
     return 1;
   }
-  // Each edge in console pixels, and at a raised resolution moved out to the end of the last pixel the console fills.
-  const auto first = [&](double at, bool blended) {
+  // Each edge in console pixels. In the outermost pixel of the picture, when it covers that pixel's center, it lies on
+  // the border at every raised resolution.
+  const auto first = [&](double at) {
     at -= kCenter;
-    return blended || scale == 1 ? at : std::min(at, std::ceil(at - .5));
+    return scale > 1 && at > 0 && at <= .5 ? 0. : at;
   };
-  const auto last = [&](double at, bool blended) {
+  const auto last = [&](double at, unsigned size) {
     at -= kCenter;
-    return blended || scale == 1 ? at : std::max(at, std::ceil(at - .5));
+    return scale > 1 && at < size && at > size - .5 ? double(size) : at;
   };
   size_t unfilled = 0, spilled = 0;
   for (unsigned row = 0; row < h; ++row)
@@ -598,14 +599,66 @@ static int wipes(EopContext *ctx, unsigned scale) {
       const double x = (col + .5) / scale, y = (row + .5) / scale;
       bool want = false;
       for (const auto &c : cases)
-        want |= x >= first(c.x0, c.blended) && x < last(c.x1, c.blended) && y >= first(c.y0, c.blended) &&
-                y < last(c.y1, c.blended);
+        want |= x >= first(c.x0) && x < last(c.x1, kWidth) && y >= first(c.y0) && y < last(c.y1, kHeight);
       const bool got = picture[(size_t(row) * w + col) * 4] == 255;
       unfilled += want && !got;
       spilled += got && !want;
     }
-  std::printf("Wipes %ux, %zu pixels of the old picture left, %zu filled outside\n", scale, unfilled, spilled);
+  std::printf("Border edges %ux, %zu pixels of the old picture left, %zu filled outside\n", scale, unfilled, spilled);
   return unfilled || spilled;
+}
+
+// A background made of two blended pictures side by side, moved by half a pixel: both reach the border, and where they
+// meet no pixel is blended twice or left out.
+static int background(EopContext *ctx, unsigned scale) {
+  constexpr U kBase = 0x00100000;
+  GcFifo fifo;
+  fifo.setup(kHeight, 582.f);
+  fifo.ram.assign(0x1000, 0x80); // map 0: an I8 texture, colour and alpha 128 everywhere
+  fifo.ram_base = kBase;
+  fifo.xf(0x1012, 1); // post-transform texture matrices on, as the SDK sets them
+  fifo.be32(1);
+  fifo.xf(0x500 + 61 * 4, 12);
+  for (unsigned i = 0; i < 12; ++i)
+    fifo.f32(i % 5 == 0 ? 1.f : 0.f);
+  fifo.bp(0x80, 0);
+  fifo.bp(0x84, 0);
+  fifo.bp(0x88, 3u | (3u << 10) | (1u << 20));
+  fifo.bp(0x94, kBase >> 5);
+  fifo.bp(0x30, 3);
+  fifo.bp(0x31, 3);
+  fifo.set_untextured();
+  fifo.quad_ndc(-1.1f, -1.1f, 1.1f, 1.1f, 0xffffffff);
+  fifo.xf(0x103F, 1);
+  fifo.be32(1);
+  fifo.xf(0x1040, 1);
+  fifo.be32(4); // from the position, three components
+  fifo.xf(0x1050, 1);
+  fifo.be32(61);
+  fifo.bp(0x00, 0x11);
+  fifo.bp(0x28, 0x40);
+  fifo.bp(0xC0, 0x08FFF8); // the texture's colour and alpha
+  fifo.bp(0xC1, 0x08FFC0);
+  fifo.bp(0x41, 0x18u | 1u | 5u << 5 | 4u << 8); // source alpha, one minus source alpha
+  fifo.quad_ndc(nx(.5f), ny(480.5f), nx(320.5f), ny(.5f), 0xffffffff);
+  fifo.quad_ndc(nx(320.5f), ny(480.5f), nx(640.5f), ny(.5f), 0xffffffff);
+  fifo.bp(0x41, 0x18);
+  fifo.display_copy(kHeight);
+  const auto packet = fifo.seal();
+  std::vector<unsigned char> picture(size_t(kWidth) * kHeight * scale * scale * 4);
+  unsigned w = 0, h = 0;
+  if (!eop_submit(ctx, packet.data(), packet.size()) ||
+      !eop_read_rgba8(ctx, picture.data(), picture.size(), &w, &h) || w != kWidth * scale ||
+      h != kHeight * scale) {
+    std::fprintf(stderr, "Background failed. %s\n", eop_last_error());
+    return 1;
+  }
+  const unsigned want = picture[(size_t(h / 2) * w + w / 4) * 4];
+  size_t wrong = 0;
+  for (size_t i = 0; i < size_t(w) * h; ++i)
+    wrong += picture[i * 4] != want;
+  std::printf("Background %ux of %u, %zu pixels differ\n", scale, want, wrong);
+  return wrong != 0 || want < 185 || want > 197;
 }
 
 // A fade darkens the whole picture, also when it is moved by half a pixel: no row or column may stay as it was.
@@ -645,7 +698,8 @@ int main() {
       std::fprintf(stderr, "%s\n", eop_last_error());
       return 1;
     }
-    failed += wipes(ctx, scale);
+    failed += border_edges(ctx, scale);
+    failed += background(ctx, scale);
     failed += fade(ctx, scale);
     eop_close(ctx);
   }

@@ -4239,17 +4239,19 @@ static GpuIndexStats g_gpuIndexStats;
 static bool record_one_plan(const core::DrawPlan& plan);
 
 bool record_plan_draw(const core::DrawPlan& plan) {
-  // With several samples per console pixel a wipe still fills whole console pixels (whole_pixel_fill).
+  // With several samples per console pixel a 2D rectangle still fills whole console pixels (whole_pixel_edges).
   if (plan.indices.size() == 6u) {
     const auto target = get_render_target_size();
     const auto logical = gx::logical_fb_size();
+    const bool msaa = get_sample_count() > 1u;
     float rows[2][4];
-    if ((target.x > logical.x || target.y > logical.y || get_sample_count() > 1u) &&
-        core::pixels::whole_pixel_fill(plan, rows)) {
-      static thread_local core::DrawPlan wipe;  // six vertices at most
-      wipe = plan;
-      std::memcpy(wipe.constants.projection, rows, sizeof rows);
-      return record_one_plan(wipe);
+    // (from a pixel's border to its nearest sample: half a pixel, with MSAA a sixteenth, at the internal resolution)
+    if ((target.x > logical.x || target.y > logical.y || msaa) &&
+        core::pixels::whole_pixel_edges(plan, (msaa ? 1. / 16. : .5) * logical.x / std::max(target.x, 1u), rows)) {
+      static thread_local core::DrawPlan rectangle;  // six vertices at most
+      rectangle = plan;
+      std::memcpy(rectangle.constants.projection, rows, sizeof rows);
+      return record_one_plan(rectangle);
     }
   }
   return record_one_plan(plan);

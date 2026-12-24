@@ -351,94 +351,120 @@ core::DrawPlan flat_rectangle(float x0, float y0, float x1, float y1) {
   return plan;
 }
 
-// The EFB position along one axis that a projection row gives a coordinate.
-double efb_position(const core::DrawPlan& plan, const float row[4], unsigned axis, double at) {
-  const double clip = row[axis] * at + row[3] - plan.constants.pixelcentercorrection[axis];
-  return plan.viewport[3 + axis] - 342.0 + clip * plan.viewport[axis];
+// The EFB position along one axis that a projection row gives a coordinate (of a vertex at depth z).
+double efb_position(const core::DrawPlan& plan, const float row[4], unsigned axis, double at, double z = 0) {
+  const auto& last = plan.constants.projection[3];
+  const double clip = (row[axis] * at + row[2] * z + row[3]) / (last[2] * z + last[3]);
+  return plan.viewport[3 + axis] - 342.0 + (clip - plan.constants.pixelcentercorrection[axis]) * plan.viewport[axis];
 }
 
-void wipes_fill_whole_pixels() {
-  float rows[2][4];
-  // Every sixteenth of a pixel for the first and the last edge.
-  for (unsigned first = 0; first < 16; ++first)
-    for (unsigned last = 0; last < 16; ++last) {
-      const float from = 40.f + float(first) / 16.f, to = 104.f + float(last) / 16.f;
-      const auto plan = flat_rectangle(from, from, to, to);
-      if (!core::pixels::whole_pixel_fill(plan, rows)) std::memcpy(rows, plan.constants.projection, sizeof rows);
-      for (unsigned axis = 0; axis < 2; ++axis) {
-        const float* original = plan.constants.projection[axis];
-        const double lo = efb_position(plan, original, axis, from), hi = efb_position(plan, original, axis, to);
-        const double lo2 = efb_position(plan, rows[axis], axis, from), hi2 = efb_position(plan, rows[axis], axis, to);
-        constexpr double slack = 1.0 / 128;
-        check(lo2 <= lo + slack && hi2 >= hi - slack, "a wipe must not lose a pixel it covered");
-        check(lo2 >= lo - .5 - slack && hi2 <= hi + .5 + slack, "a wipe's edge must move by half a pixel at most");
-        for (int pixel = 38; pixel < 108; ++pixel)
-          if (pixel + .5 >= lo + slack && pixel + .5 < hi - slack)
-            check(lo2 <= pixel + slack && hi2 >= pixel + 1 - slack, "a pixel the console fills must be filled whole");
-      }
-    }
+// The same rectangle inside a scissor box.
+core::DrawPlan clipped_rectangle(float x0, float y0, float x1, float y1, const int (&box)[4]) {
+  auto plan = flat_rectangle(x0, y0, x1, y1);
+  plan.scissor_valid = true;
+  plan.scissor_rect_count = 1;
+  auto& scissor = plan.scissor_rects[0];
+  scissor.x0 = box[0], scissor.y0 = box[1], scissor.x1 = box[2], scissor.y1 = box[3];
+  return plan;
+}
 
-  // RenderWare's wipe of a shadow texture: moved by half a pixel through the position matrix.
-  auto shadow = flat_rectangle(0.f, 0.f, 128.f, 128.f);
+void rectangles_reach_the_border() {
+  float rows[2][4];
+  constexpr int screen[4] = {0, 0, 640, 480}, corner[4] = {128, 64, 384, 320};
+  constexpr double slack = 1.0 / 128;
+  // Every sixteenth of a pixel for both edges, at the border of the area and inside it.
+  for (const int* box : {screen, corner})
+    for (int inset = 0; inset < 8; inset += 4)
+      for (unsigned first = 0; first < 16; ++first)
+        for (unsigned last = 0; last < 16; ++last) {
+          const float from[2] = {float(box[0] + inset) + float(first) / 16.f, float(box[1] + inset) + float(first) / 16.f};
+          const float to[2] = {float(box[2] - inset) - float(last) / 16.f, float(box[3] - inset) - float(last) / 16.f};
+          const auto plan = clipped_rectangle(from[0], from[1], to[0], to[1], box == screen ? screen : corner);
+          const bool moves = core::pixels::whole_pixel_edges(plan, 0., rows);
+          if (!moves) std::memcpy(rows, plan.constants.projection, sizeof rows);
+          check(!moves || inset == 0, "a rectangle inside the area must keep its edges");
+          for (unsigned axis = 0; axis < 2; ++axis) {
+            const float* original = plan.constants.projection[axis];
+            const double lo = efb_position(plan, original, axis, from[axis]), hi = efb_position(plan, original, axis, to[axis]);
+            const double lo2 = efb_position(plan, rows[axis], axis, from[axis]), hi2 = efb_position(plan, rows[axis], axis, to[axis]);
+            check(lo2 <= lo + slack && hi2 >= hi - slack, "a rectangle must not lose a pixel it covered");
+            check(lo2 >= lo - .5 - slack && hi2 <= hi + .5 + slack, "an edge must move by half a pixel at most");
+            const int begin = box[axis], end = box[axis + 2];
+            if (begin + .5 >= lo + slack) check(lo2 <= begin + slack, "the area's first pixel must be filled whole");
+            if (end - .5 < hi - slack) check(hi2 >= end - slack, "the area's last pixel must be filled whole");
+          }
+        }
+
+  // RenderWare's wipe of a shadow texture in the EFB's corner: moved by half a pixel through the position matrix. The
+  // far edges lie inside the area and stay.
+  auto shadow = clipped_rectangle(0.f, 0.f, 128.f, 128.f, screen);
   shadow.constants.posnormalmatrix[0][3] = shadow.constants.posnormalmatrix[1][3] = .5f;
-  check(core::pixels::whole_pixel_fill(shadow, rows), "a wipe moved by half a pixel must reach the EFB's edge");
-  for (unsigned axis = 0; axis < 2; ++axis)
+  check(core::pixels::whole_pixel_edges(shadow, 0., rows), "a wipe moved by half a pixel must reach the EFB's edge");
+  for (unsigned axis = 0; axis < 2; ++axis) {
     check(std::fabs(efb_position(shadow, rows[axis], axis, .5)) < 1.0 / 256, "the wipe must start at the first pixel's edge");
-  // The same corners as a strip and as two separate triangles.
+    check(std::fabs(efb_position(shadow, rows[axis], axis, 128.5) - (128.5 - 1.0 / 12)) < 1.0 / 256,
+          "the wipe's far edge must stay");
+  }
+  // The same corners as a strip, and any kind of paint: at the border there is no neighbour.
   shadow.indices = {0, 1, 3, 1, 3, 2};
-  check(core::pixels::whole_pixel_fill(shadow, rows), "the order of a wipe's triangles must not matter");
-  shadow.pipeline.blend_enable = shadow.pipeline.src_factor = 1;
-  check(core::pixels::whole_pixel_fill(shadow, rows), "one and zero as blend factors still replace the picture");
+  check(core::pixels::whole_pixel_edges(shadow, 0., rows), "the order of the triangles must not matter");
+  shadow.pipeline.blend_enable = shadow.pipeline.src_factor = shadow.pipeline.dst_factor = 1;
+  shadow.pipeline.shader.textured = 1;
+  check(core::pixels::whole_pixel_edges(shadow, 0., rows), "a blended picture must reach the border as well");
 
   const auto refused = [&](const char* what, auto&& change) {
-    auto plan = flat_rectangle(.5f, .5f, 128.5f, 128.5f);
-    check(core::pixels::whole_pixel_fill(plan, rows), "the unchanged rectangle must qualify");
+    auto plan = clipped_rectangle(.5f, .5f, 640.5f, 480.5f, screen);
+    check(core::pixels::whole_pixel_edges(plan, 0., rows), "the unchanged rectangle must qualify");
     change(plan);
-    check(!core::pixels::whole_pixel_fill(plan, rows), what);
+    check(!core::pixels::whole_pixel_edges(plan, 0., rows), what);
   };
-  refused("a blended rectangle must keep its edges", [](auto& p) {
-    p.pipeline.blend_enable = p.pipeline.src_factor = p.pipeline.dst_factor = 1;
-  });
-  refused("a textured rectangle must keep its edges", [](auto& p) { p.pipeline.shader.textured = 1; });
-  refused("a perspective draw must keep its edges", [](auto& p) {
-    p.constants.projection[3][2] = -1.f;
-    p.constants.projection[3][3] = 0.f;
-  });
+  refused("a logic operation must keep its edges", [](auto& p) { p.pipeline.logic_op_enable = 1; });
   refused("a slanted shape must keep its edges", [](auto& p) { p.vertices[0] += 2.f; });
   refused("a rectangle tilted in depth must keep its edges", [](auto& p) {
     p.vertices[1 * core::kVertexFloats + 2] = p.vertices[2 * core::kVertexFloats + 2] = -.01f;
   });
   refused("two triangles on one side must keep their edges", [](auto& p) { p.indices = {0, 1, 2, 0, 1, 2}; });
   refused("a triangle must keep its edges", [](auto& p) { p.indices = {0, 1, 2}; });
-  // A fade: blended, over the whole scissor area or beyond it. One pixel less and it could have a neighbour.
-  const auto fade = [](float x0, float y0, float x1, float y1) {
-    auto plan = flat_rectangle(x0, y0, x1, y1);
-    plan.pipeline.blend_enable = 1;
-    plan.pipeline.src_factor = 4;
-    plan.pipeline.dst_factor = 5;
-    plan.scissor_valid = true;
-    plan.scissor_rect_count = 1;
-    plan.scissor_rects[0].x1 = 640;
-    plan.scissor_rects[0].y1 = 480;
-    return plan;
+  // A menu drawn through a camera, every vertex 200 units away: its picture ends .37 pixels before the right border.
+  auto menu = clipped_rectangle(0.f, 0.f, 0.f, 0.f, screen);
+  auto& camera = menu.constants.projection;
+  std::memset(camera, 0, sizeof camera);
+  camera[0][0] = 1.5f, camera[1][1] = 2.f, camera[2][2] = -.01f, camera[2][3] = -1.f, camera[3][2] = -1.f;
+  const auto object = [&](double pixel, unsigned axis) {
+    const double ndc = (pixel + 342.0 - menu.viewport[3 + axis]) / menu.viewport[axis] + menu.constants.pixelcentercorrection[axis];
+    return float(ndc * 200.0 / camera[axis][axis]);
   };
-  check(core::pixels::whole_pixel_fill(fade(.5f, .5f, 640.5f, 480.5f), rows), "a fade must reach the edges of the picture");
-  check(!core::pixels::whole_pixel_fill(fade(.5f, .5f, 639.4f, 480.5f), rows),
-        "a blended rectangle that leaves a column free must keep its edges");
-  check(!core::pixels::whole_pixel_fill(fade(.5f, 16.5f, 640.5f, 480.5f), rows),
-        "a blended rectangle below another one must keep its edges");
-  // Nothing to do on whole pixels without the correction, and nothing for a line the console does not show.
-  auto exact = flat_rectangle(8.f, 8.f, 72.f, 72.f);
+  const float x[2] = {object(320.0, 0), object(639.63, 0)}, y[2] = {object(8.0, 1), object(440.0, 1)};
+  for (unsigned i = 0; i < 4; ++i) {
+    float* vertex = menu.vertices.data() + i * core::kVertexFloats;
+    vertex[0] = x[i == 1 || i == 2], vertex[1] = y[i >= 2], vertex[2] = -200.f;
+  }
+  check(core::pixels::whole_pixel_edges(menu, .1, rows), "a flat picture behind a camera must reach the border");
+  check(std::fabs(efb_position(menu, rows[0], 0, x[1], -200.0) - 640.0) < 1.0 / 128, "its edge must lie on the border");
+  check(std::fabs(efb_position(menu, rows[0], 0, x[0], -200.0) - 320.0) < 1.0 / 128 &&
+            std::fabs(efb_position(menu, rows[1], 1, y[0], -200.0) - 8.0) < 1.0 / 128,
+        "its other edges must stay");
+  menu.vertices[1 * core::kVertexFloats + 2] = menu.vertices[2 * core::kVertexFloats + 2] = -201.f;
+  check(!core::pixels::whole_pixel_edges(menu, 0., rows), "a surface that leads away from the camera must keep its edges");
+  // An edge a twelfth of a pixel short misses no sample at 5x, and one .42 pixels short does.
+  check(!core::pixels::whole_pixel_edges(clipped_rectangle(0.f, 0.f, 640.f, 480.f, screen), .5 / 5, rows),
+        "a picture that covers every sample must not be stretched");
+  check(core::pixels::whole_pixel_edges(clipped_rectangle(0.f, 0.f, 640.f, 480.f, screen), .5 / 6, rows),
+        "a sample on the edge itself counts as missed");
+  check(core::pixels::whole_pixel_edges(clipped_rectangle(.5f, .5f, 640.5f, 480.5f, screen), .5 / 5, rows),
+        "a picture that misses samples must reach the border");
+  // Nothing to do on whole pixels without the correction, and nothing at a border whose pixels the console does not fill.
+  auto exact = clipped_rectangle(0.f, 0.f, 640.f, 480.f, screen);
   exact.pipeline.shader.dualtex_enabled = 0;
-  check(!core::pixels::whole_pixel_fill(exact, rows), "a rectangle on whole pixels must stay as it is");
-  check(!core::pixels::whole_pixel_fill(flat_rectangle(8.f, 8.7f, 72.f, 9.1f), rows),
-        "a rectangle between two pixel centers must stay as it is");
+  check(!core::pixels::whole_pixel_edges(exact, 0., rows), "a rectangle on whole pixels must stay as it is");
+  check(!core::pixels::whole_pixel_edges(clipped_rectangle(8.f, -8.f, 632.f, .4f, screen), 0., rows),
+        "a rectangle that ends before the first pixel's center must stay as it is");
 }
 } // namespace
 
 int main() {
   try {
-    wipes_fill_whole_pixels();
+    rectangles_reach_the_border();
     rejected_xf_does_not_poison_following_commands();
     normal_coordinate_source();
     texel_snapshots();

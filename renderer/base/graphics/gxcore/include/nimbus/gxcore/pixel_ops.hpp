@@ -225,40 +225,39 @@ inline Region spriteRegion(const core::DrawPlan& p, std::size_t at, unsigned sca
           hi(x1,clip.x0,clip.x1),hi(y1,clip.y0,clip.y1)};
 }
 
-// Games wipe a part of the EFB with an opaque flat rectangle before they draw
-// into it. The console fills every pixel whose center the rectangle covers, so
-// an edge may lie up to half a pixel inside the outermost pixels (RenderWare
-// moves its 2D by half a pixel). With several samples a pixel, at a raised
-// internal resolution or with MSAA, such an edge leaves a strip of those pixels
-// unpainted. What was there before stays, and a copy of the area carries it
-// along as a thin line.
-// rows receives the projection's x and y rows with which the rectangle reaches
-// the outer edges of all pixels it fills on the console: every edge stays or
-// moves outwards, by half a pixel at most. Vertices, depth and shader stay as
-// they are, so the rectangle must have one depth: a tilted one is a mesh's, and
-// its next pass compares depths at the same positions. A blended rectangle
-// counts only when it fills the whole scissor area, as a fade does: beside a
-// neighbour the wider edge would blend twice. False if no edge moves or the
-// draw is not such a rectangle.
-inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
+// The console fills every pixel whose center a rectangle covers, so a 2D
+// rectangle meant to fill the drawing area may start or end up to half a pixel
+// inside its outermost pixels (RenderWare moves its 2D by half a pixel). With
+// several samples a pixel, at a raised internal resolution or with MSAA, such an
+// edge leaves a strip of those pixels unpainted. What was there before stays: as
+// a thin line along the screen's border beside a picture or a fade, or inside a
+// texture copied from a corner of the EFB that the game wiped first.
+// rows receives the projection's x and y rows with which the rectangle's edges
+// in the outermost pixels of the scissor area reach the area's border. Nothing
+// lies beyond it that they could cover. Edges inside the area stay where they
+// are: neighbours would overlap, blend twice or part. A picture stretches by
+// less than half a pixel, and only if the edge misses a sample: gap is the
+// distance from a pixel's border to its nearest sample, in console pixels.
+// Vertices, texture coordinates, depth and shader stay as they are, so the
+// rectangle must have one depth: a tilted one is a mesh's, and its next pass
+// compares depths at the same positions. The projection may be a perspective
+// one: some games draw their menus through a camera, at one distance. False if
+// no edge moves.
+inline bool whole_pixel_edges(const core::DrawPlan& p, double gap, float rows[2][4]) {
   const auto& k=p.pipeline;
   const auto& sh=k.shader;
   if (p.indices.size()!=6 || p.vertex_count<4 || p.vertex_count>6 || !p.viewport_valid || p.gpu_decode ||
-      sh.textured || sh.has_pos_mtx_idx || sh.litchan[0].matrix_palette || p.palette_slots || !p.subdraws.empty())
-    return false;
-  const bool replaces=!k.blend_enable ||
-      (!k.blend_subtract && k.src_factor==1u && k.dst_factor==0u); // GX_BL_ONE, GX_BL_ZERO
-  if (k.logic_op_enable || (!replaces && p.scissor_valid && p.scissor_rect_count!=1)) return false;
+      sh.has_pos_mtx_idx || sh.litchan[0].matrix_palette || p.palette_slots || !p.subdraws.empty() ||
+      k.logic_op_enable || (p.scissor_valid && p.scissor_rect_count!=1)) return false;
   const auto& c=p.constants;
   const auto& m=c.projection;
-  if (m[3][0]!=0 || m[3][1]!=0 || m[3][2]!=0 || m[3][3]!=1) return false; // orthographic: w is 1
   const auto& v=p.viewport;
   if (!(v[0]>0 && v[1]<0)) return false;
   const std::size_t stride=p.vertex_stride/sizeof(float);
   if (stride<3 || p.vertices.size()/stride<p.vertex_count) return false;
 
   // Each corner in console pixels, as the vertex shader and the viewport place it.
-  double center[2], lo[2], hi[2], at[6][2], depth=0;
+  double center[2], lo[2], hi[2], at[6][2], depth=0, distance=1;
   for (unsigned a=0;a<2;++a)
     center[a]=double(v[3+a])-p.viewport_offset[a]-(sh.dualtex_enabled ? double(c.pixelcentercorrection[a])*v[a] : 0.0);
   for (unsigned i=0;i<6;++i) {
@@ -269,12 +268,13 @@ inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
       const auto& n=c.posnormalmatrix[r];
       view[r]=double(n[0])*o[0]+double(n[1])*o[1]+double(n[2])*o[2]+n[3];
     }
-    const double z=m[2][0]*view[0]+m[2][1]*view[1]+m[2][2]*view[2]+m[2][3];
-    if (!i) depth=z;
-    else if (!(std::fabs(z-depth)<=1e-7)) return false;
+    const auto row=[&](unsigned r) { return m[r][0]*view[0]+m[r][1]*view[1]+m[r][2]*view[2]+m[r][3]; };
+    const double w=row(3), z=row(2)/w;
+    if (!(w>0)) return false;
+    if (!i) depth=z, distance=w;
+    else if (!(std::fabs(z-depth)<=1e-7 && std::fabs(w-distance)<=1e-6*distance)) return false;
     for (unsigned a=0;a<2;++a) {
-      const double clip=m[a][0]*view[0]+m[a][1]*view[1]+m[a][2]*view[2]+m[a][3];
-      at[i][a]=center[a]+clip*v[a];
+      at[i][a]=center[a]+row(a)/w*v[a];
       if (!(std::fabs(at[i][a])<=4096)) return false;
       lo[a]=i ? std::min(lo[a],at[i][a]) : at[i][a];
       hi[a]=i ? std::max(hi[a],at[i][a]) : at[i][a];
@@ -306,13 +306,14 @@ inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
     // The first pixel it fills on the console, and the one after the last.
     const double first=std::ceil(lo[a]-.5), end=std::ceil(hi[a]-.5);
     if (!(end>first)) return false; // the console shows nothing of it
-    if (!replaces && (first>area[a][0] || end<area[a][1])) return false;
-    const double x0=std::min(lo[a],first), x1=std::max(hi[a],end);
-    moved|=lo[a]-x0>1.0/256 || x1-hi[a]>1.0/256;
+    // (A sample on the edge itself counts as missed.)
+    const double miss=std::max(gap-1e-3,1.0/256);
+    const bool out0=first==area[a][0] && lo[a]-first>miss, out1=end==area[a][1] && end-hi[a]>miss;
+    const double x0=out0 ? first : lo[a], x1=out1 ? end : hi[a];
+    moved|=out0 || out1;
     // x -> x0 + (x - lo) * scale in pixels, as a change of the projection row
-    const double scale=(x1-x0)/(hi[a]-lo[a]);
-    for (unsigned j=0;j<4;++j) rows[a][j]=float(m[a][j]*scale);
-    rows[a][3]=float(m[a][3]*scale+(x0-center[a]+(center[a]-lo[a])*scale)/v[a]);
+    const double scale=(x1-x0)/(hi[a]-lo[a]), shift=(x0-center[a]+(center[a]-lo[a])*scale)/v[a];
+    for (unsigned j=0;j<4;++j) rows[a][j]=float(m[a][j]*scale+m[3][j]*shift);
   }
   return moved;
 }
