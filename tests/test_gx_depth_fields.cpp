@@ -16,6 +16,8 @@
 #include <providence/eop.h>
 #include "gx_test_fifo.hpp"
 #include <providence/gx_frame.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -541,8 +543,82 @@ static int passes_match(EopContext *ctx, unsigned scale) {
   return first != 0 || second != want;
 }
 
+// Before a game draws into a part of the EFB it wipes that part with an opaque rectangle. The console fills each pixel
+// whose center the rectangle covers. At a raised internal resolution all of such a pixel must be filled, or a strip of
+// the old picture stays and is copied into the texture made from the area. RenderWare's own wipe of a 128 x 128 shadow
+// texture is the first case: moved by half a pixel, under a projection of 639 x 527 units. A blended rectangle keeps
+// its edges, since neighbours drawn over the same strip would blend twice.
+static int wipes(EopContext *ctx, unsigned scale) {
+  constexpr U old_picture = 0x131a42ff, wipe = 0xffffffff;
+  constexpr double kCenter = 1. / 12.; // the console samples at 7/12 of a pixel
+  struct Case {
+    float x0, y0, x1, y1;
+    bool blended;
+  };
+  const Case cases[] = {
+      {.5f * 640 / 639, .5f * 528 / 527, 128.5f * 640 / 639, 128.5f * 528 / 527, false},
+      {160, 8, 224, 72, false},               // on whole pixels
+      {240.3f, 8.8f, 300.8f, 71.3f, false},   // its first row misses the pixel's center
+      {320.5f, 8.5f, 384.5f, 72.5f, true},    // one minus one: the same colour, blended
+      {400.2f, 160.4f, 470.9f, 200.7f, false},
+  };
+  GcFifo fifo;
+  fifo.setup(kHeight, 582.f);
+  fifo.xf(0x1012, 1); // the pixel-center correction on, as the SDK sets it
+  fifo.be32(1);
+  fifo.set_untextured();
+  fifo.quad_ndc(-1.1f, -1.1f, 1.1f, 1.1f, old_picture);
+  for (const auto &c : cases) {
+    fifo.bp(0x41, c.blended ? 0x18u | 1u | 1u << 5 | 1u << 8 : 0x18u);
+    fifo.quad_ndc(nx(c.x0), ny(c.y1), nx(c.x1), ny(c.y0), wipe);
+  }
+  fifo.bp(0x41, 0x18);
+  fifo.display_copy(kHeight);
+  const auto packet = fifo.seal();
+  std::vector<unsigned char> picture(size_t(kWidth) * kHeight * scale * scale * 4);
+  unsigned w = 0, h = 0;
+  if (!eop_submit(ctx, packet.data(), packet.size()) ||
+      !eop_read_rgba8(ctx, picture.data(), picture.size(), &w, &h) || w != kWidth * scale ||
+      h != kHeight * scale) {
+    std::fprintf(stderr, "Wipes failed. %s\n", eop_last_error());
+    return 1;
+  }
+  // Each edge in console pixels, and at a raised resolution moved out to the end of the last pixel the console fills.
+  const auto first = [&](double at, bool blended) {
+    at -= kCenter;
+    return blended || scale == 1 ? at : std::min(at, std::ceil(at - .5));
+  };
+  const auto last = [&](double at, bool blended) {
+    at -= kCenter;
+    return blended || scale == 1 ? at : std::max(at, std::ceil(at - .5));
+  };
+  size_t unfilled = 0, spilled = 0;
+  for (unsigned row = 0; row < h; ++row)
+    for (unsigned col = 0; col < w; ++col) {
+      const double x = (col + .5) / scale, y = (row + .5) / scale;
+      bool want = false;
+      for (const auto &c : cases)
+        want |= x >= first(c.x0, c.blended) && x < last(c.x1, c.blended) && y >= first(c.y0, c.blended) &&
+                y < last(c.y1, c.blended);
+      const bool got = picture[(size_t(row) * w + col) * 4] == 255;
+      unfilled += want && !got;
+      spilled += got && !want;
+    }
+  std::printf("Wipes %ux, %zu pixels of the old picture left, %zu filled outside\n", scale, unfilled, spilled);
+  return unfilled || spilled;
+}
+
 int main() {
   int failed = 0;
+  for (unsigned scale : {1u, 2u, 3u, 5u, 8u}) {
+    EopContext *ctx = eop_open("gc", scale);
+    if (!ctx) {
+      std::fprintf(stderr, "%s\n", eop_last_error());
+      return 1;
+    }
+    failed += wipes(ctx, scale);
+    eop_close(ctx);
+  }
   for (unsigned scale : {1u, 2u, 3u}) {
     EopContext *ctx = eop_open("gc", scale);
     if (!ctx) {

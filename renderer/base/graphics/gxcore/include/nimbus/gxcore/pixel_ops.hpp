@@ -225,4 +225,90 @@ inline Region spriteRegion(const core::DrawPlan& p, std::size_t at, unsigned sca
           hi(x1,clip.x0,clip.x1),hi(y1,clip.y0,clip.y1)};
 }
 
+// Games wipe a part of the EFB with an opaque flat rectangle before they draw
+// into it. The console fills every pixel whose center the rectangle covers, so
+// an edge may lie up to half a pixel inside the outermost pixels (RenderWare
+// moves its 2D by half a pixel). With several samples a pixel, at a raised
+// internal resolution or with MSAA, such an edge leaves a strip of those pixels
+// unpainted. What was there before stays, and a copy of the area carries it
+// along as a thin line.
+// rows receives the projection's x and y rows with which the rectangle reaches
+// the outer edges of all pixels it fills on the console: every edge stays or
+// moves outwards, by half a pixel at most. Vertices, depth and shader stay as
+// they are, so the rectangle must have one depth: a tilted one is a mesh's, and
+// its next pass compares depths at the same positions. False if no edge moves
+// or the draw is not such a rectangle.
+inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
+  const auto& k=p.pipeline;
+  const auto& sh=k.shader;
+  if (p.indices.size()!=6 || p.vertex_count<4 || p.vertex_count>6 || !p.viewport_valid || p.gpu_decode ||
+      sh.textured || sh.has_pos_mtx_idx || sh.litchan[0].matrix_palette || p.palette_slots || !p.subdraws.empty())
+    return false;
+  const bool replaces=!k.blend_enable ||
+      (!k.blend_subtract && k.src_factor==1u && k.dst_factor==0u); // GX_BL_ONE, GX_BL_ZERO
+  if (!replaces || k.logic_op_enable) return false;
+  const auto& c=p.constants;
+  const auto& m=c.projection;
+  if (m[3][0]!=0 || m[3][1]!=0 || m[3][2]!=0 || m[3][3]!=1) return false; // orthographic: w is 1
+  const auto& v=p.viewport;
+  if (!(v[0]>0 && v[1]<0)) return false;
+  const std::size_t stride=p.vertex_stride/sizeof(float);
+  if (stride<3 || p.vertices.size()/stride<p.vertex_count) return false;
+
+  // Each corner in console pixels, as the vertex shader and the viewport place it.
+  double center[2], lo[2], hi[2], at[6][2], depth=0;
+  for (unsigned a=0;a<2;++a)
+    center[a]=double(v[3+a])-p.viewport_offset[a]-(sh.dualtex_enabled ? double(c.pixelcentercorrection[a])*v[a] : 0.0);
+  for (unsigned i=0;i<6;++i) {
+    if (p.indices[i]>=p.vertex_count) return false;
+    const float* o=p.vertices.data()+p.indices[i]*stride;
+    double view[3];
+    for (unsigned r=0;r<3;++r) {
+      const auto& n=c.posnormalmatrix[r];
+      view[r]=double(n[0])*o[0]+double(n[1])*o[1]+double(n[2])*o[2]+n[3];
+    }
+    const double z=m[2][0]*view[0]+m[2][1]*view[1]+m[2][2]*view[2]+m[2][3];
+    if (!i) depth=z;
+    else if (!(std::fabs(z-depth)<=1e-7)) return false;
+    for (unsigned a=0;a<2;++a) {
+      const double clip=m[a][0]*view[0]+m[a][1]*view[1]+m[a][2]*view[2]+m[a][3];
+      at[i][a]=center[a]+clip*v[a];
+      if (!(std::fabs(at[i][a])<=4096)) return false;
+      lo[a]=i ? std::min(lo[a],at[i][a]) : at[i][a];
+      hi[a]=i ? std::max(hi[a],at[i][a]) : at[i][a];
+    }
+  }
+  // A rectangle: every vertex on a corner, and the two triangles on opposite
+  // sides of one diagonal, so the corners they leave out face each other.
+  unsigned missing[2]{6u,6u};
+  for (unsigned t=0;t<2;++t) {
+    unsigned seen=0;
+    for (unsigned i=t*3;i<t*3+3;++i) {
+      unsigned corner=0;
+      for (unsigned a=0;a<2;++a) {
+        if (std::fabs(at[i][a]-hi[a])<=1.0/256) corner|=1u<<a;
+        else if (std::fabs(at[i][a]-lo[a])>1.0/256) return false;
+      }
+      seen|=1u<<corner;
+      missing[t]-=std::min(corner,missing[t]);
+    }
+    if (seen!=(15u^(1u<<missing[t]))) return false;
+  }
+  if ((missing[0]^missing[1])!=3u) return false;
+
+  bool moved=false;
+  for (unsigned a=0;a<2;++a) {
+    // The first pixel it fills on the console, and the one after the last.
+    const double first=std::ceil(lo[a]-.5), end=std::ceil(hi[a]-.5);
+    if (!(end>first)) return false; // the console shows nothing of it
+    const double x0=std::min(lo[a],first), x1=std::max(hi[a],end);
+    moved|=lo[a]-x0>1.0/256 || x1-hi[a]>1.0/256;
+    // x -> x0 + (x - lo) * scale in pixels, as a change of the projection row
+    const double scale=(x1-x0)/(hi[a]-lo[a]);
+    for (unsigned j=0;j<4;++j) rows[a][j]=float(m[a][j]*scale);
+    rows[a][3]=float(m[a][3]*scale+(x0-center[a]+(center[a]-lo[a])*scale)/v[a]);
+  }
+  return moved;
+}
+
 } // namespace nimbus::gxcore::pixels

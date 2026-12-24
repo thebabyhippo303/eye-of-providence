@@ -4236,7 +4236,26 @@ struct GpuIndexStats {
 };
 static GpuIndexStats g_gpuIndexStats;
 
+static bool record_one_plan(const core::DrawPlan& plan);
+
 bool record_plan_draw(const core::DrawPlan& plan) {
+  // With several samples per console pixel a wipe still fills whole console pixels (whole_pixel_fill).
+  if (plan.indices.size() == 6u) {
+    const auto target = get_render_target_size();
+    const auto logical = gx::logical_fb_size();
+    float rows[2][4];
+    if ((target.x > logical.x || target.y > logical.y || get_sample_count() > 1u) &&
+        core::pixels::whole_pixel_fill(plan, rows)) {
+      static thread_local core::DrawPlan wipe;  // six vertices at most
+      wipe = plan;
+      std::memcpy(wipe.constants.projection, rows, sizeof rows);
+      return record_one_plan(wipe);
+    }
+  }
+  return record_one_plan(plan);
+}
+
+static bool record_one_plan(const core::DrawPlan& plan) {
   // A written scissor with no intersection covers no pixels. Inheriting the
   // preceding rectangle would let a completely clipped draw overwrite it.
   if (plan.scissor_valid && plan.scissor_rect_count == 0) return true;

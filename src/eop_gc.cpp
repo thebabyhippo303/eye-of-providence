@@ -556,6 +556,9 @@ class GcBackend final : public Backend {
                              (d->plan.skip_reason ? d->plan.skip_reason : "no draw plan"));
         if (const char* why = unsupported(d->plan, options_.compact_vertices)) return fail(error, std::string("NGXF: ") + why);
         if (display) return fail(error, "NGXF: draws after the display copy (one frame per packet)");
+        // above scale 1 a wipe still fills whole console pixels, as in the windowed renderer
+        if (float rows[2][4]; scale_ > 1u && gx::pixels::whole_pixel_fill(d->plan, rows))
+          std::memcpy(d->plan.constants.projection, rows, sizeof rows);
         // its textures, decoded now (the RAM block is the packet's: it is read before submit returns), bound by the
         // rule the WGSL follows: one map at 0 / 1, several maps t at 2t / 2t+1
         const gx::ShaderKey& sk = d->plan.pipeline.shader;

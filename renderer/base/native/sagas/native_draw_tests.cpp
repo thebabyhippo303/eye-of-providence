@@ -5,8 +5,11 @@
 #include "native_fixture.hpp"
 #include "nimbus/aurora_recomp/retail_gx_frontend.hpp"
 
+#include <nimbus/gxcore/pixel_ops.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -322,10 +325,103 @@ void queue_transport() {
   check(!failed.submit(native::NativeDraw::capture(guest.state, guest.draw)), "failed queue must reject subsequent work");
   failed.close();
 }
+
+// A flat rectangle in EFB pixels under an orthographic projection of 640 x 528 units.
+core::DrawPlan flat_rectangle(float x0, float y0, float x1, float y1) {
+  core::DrawPlan plan;
+  plan.ok = plan.viewport_valid = true;
+  const float viewport[6] = {320.f, -264.f, 16777215.f, 342.f + 320.f, 342.f + 264.f, 16777215.f};
+  std::copy(std::begin(viewport), std::end(viewport), plan.viewport);
+  auto& c = plan.constants;
+  for (unsigned r = 0; r < 3; ++r) c.posnormalmatrix[r][r] = 1.f;
+  c.projection[0][0] = 2.f / 640.f;
+  c.projection[0][3] = -1.f;
+  c.projection[1][1] = -2.f / 528.f;
+  c.projection[1][3] = 1.f;
+  c.projection[2][2] = c.projection[3][3] = 1.f;
+  c.pixelcentercorrection[0] = 1.f / 12.f / viewport[0];
+  c.pixelcentercorrection[1] = 1.f / 12.f / viewport[1];
+  plan.pipeline.shader.dualtex_enabled = 1;
+  plan.vertex_count = 4;
+  plan.vertices.assign(4 * core::kVertexFloats, 0.f);
+  const float corners[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+  for (unsigned i = 0; i < 4; ++i)
+    std::copy_n(corners[i], 2, plan.vertices.data() + i * core::kVertexFloats);
+  plan.indices = {0, 1, 2, 0, 2, 3};
+  return plan;
+}
+
+// The EFB position along one axis that a projection row gives a coordinate.
+double efb_position(const core::DrawPlan& plan, const float row[4], unsigned axis, double at) {
+  const double clip = row[axis] * at + row[3] - plan.constants.pixelcentercorrection[axis];
+  return plan.viewport[3 + axis] - 342.0 + clip * plan.viewport[axis];
+}
+
+void wipes_fill_whole_pixels() {
+  float rows[2][4];
+  // Every sixteenth of a pixel for the first and the last edge.
+  for (unsigned first = 0; first < 16; ++first)
+    for (unsigned last = 0; last < 16; ++last) {
+      const float from = 40.f + float(first) / 16.f, to = 104.f + float(last) / 16.f;
+      const auto plan = flat_rectangle(from, from, to, to);
+      if (!core::pixels::whole_pixel_fill(plan, rows)) std::memcpy(rows, plan.constants.projection, sizeof rows);
+      for (unsigned axis = 0; axis < 2; ++axis) {
+        const float* original = plan.constants.projection[axis];
+        const double lo = efb_position(plan, original, axis, from), hi = efb_position(plan, original, axis, to);
+        const double lo2 = efb_position(plan, rows[axis], axis, from), hi2 = efb_position(plan, rows[axis], axis, to);
+        constexpr double slack = 1.0 / 128;
+        check(lo2 <= lo + slack && hi2 >= hi - slack, "a wipe must not lose a pixel it covered");
+        check(lo2 >= lo - .5 - slack && hi2 <= hi + .5 + slack, "a wipe's edge must move by half a pixel at most");
+        for (int pixel = 38; pixel < 108; ++pixel)
+          if (pixel + .5 >= lo + slack && pixel + .5 < hi - slack)
+            check(lo2 <= pixel + slack && hi2 >= pixel + 1 - slack, "a pixel the console fills must be filled whole");
+      }
+    }
+
+  // RenderWare's wipe of a shadow texture: moved by half a pixel through the position matrix.
+  auto shadow = flat_rectangle(0.f, 0.f, 128.f, 128.f);
+  shadow.constants.posnormalmatrix[0][3] = shadow.constants.posnormalmatrix[1][3] = .5f;
+  check(core::pixels::whole_pixel_fill(shadow, rows), "a wipe moved by half a pixel must reach the EFB's edge");
+  for (unsigned axis = 0; axis < 2; ++axis)
+    check(std::fabs(efb_position(shadow, rows[axis], axis, .5)) < 1.0 / 256, "the wipe must start at the first pixel's edge");
+  // The same corners as a strip and as two separate triangles.
+  shadow.indices = {0, 1, 3, 1, 3, 2};
+  check(core::pixels::whole_pixel_fill(shadow, rows), "the order of a wipe's triangles must not matter");
+  shadow.pipeline.blend_enable = shadow.pipeline.src_factor = 1;
+  check(core::pixels::whole_pixel_fill(shadow, rows), "one and zero as blend factors still replace the picture");
+
+  const auto refused = [&](const char* what, auto&& change) {
+    auto plan = flat_rectangle(.5f, .5f, 128.5f, 128.5f);
+    check(core::pixels::whole_pixel_fill(plan, rows), "the unchanged rectangle must qualify");
+    change(plan);
+    check(!core::pixels::whole_pixel_fill(plan, rows), what);
+  };
+  refused("a blended rectangle must keep its edges", [](auto& p) {
+    p.pipeline.blend_enable = p.pipeline.src_factor = p.pipeline.dst_factor = 1;
+  });
+  refused("a textured rectangle must keep its edges", [](auto& p) { p.pipeline.shader.textured = 1; });
+  refused("a perspective draw must keep its edges", [](auto& p) {
+    p.constants.projection[3][2] = -1.f;
+    p.constants.projection[3][3] = 0.f;
+  });
+  refused("a slanted shape must keep its edges", [](auto& p) { p.vertices[0] += 2.f; });
+  refused("a rectangle tilted in depth must keep its edges", [](auto& p) {
+    p.vertices[1 * core::kVertexFloats + 2] = p.vertices[2 * core::kVertexFloats + 2] = -.01f;
+  });
+  refused("two triangles on one side must keep their edges", [](auto& p) { p.indices = {0, 1, 2, 0, 1, 2}; });
+  refused("a triangle must keep its edges", [](auto& p) { p.indices = {0, 1, 2}; });
+  // Nothing to do on whole pixels without the correction, and nothing for a line the console does not show.
+  auto exact = flat_rectangle(8.f, 8.f, 72.f, 72.f);
+  exact.pipeline.shader.dualtex_enabled = 0;
+  check(!core::pixels::whole_pixel_fill(exact, rows), "a rectangle on whole pixels must stay as it is");
+  check(!core::pixels::whole_pixel_fill(flat_rectangle(8.f, 8.7f, 72.f, 9.1f), rows),
+        "a rectangle between two pixel centers must stay as it is");
+}
 } // namespace
 
 int main() {
   try {
+    wipes_fill_whole_pixels();
     rejected_xf_does_not_poison_following_commands();
     normal_coordinate_source();
     texel_snapshots();
