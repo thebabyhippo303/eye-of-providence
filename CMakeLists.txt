@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.25)
-project(EyeOfProvidence VERSION 0.1.16 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
+project(EyeOfProvidence VERSION 0.1.17 LANGUAGES C CXX DESCRIPTION "Eye of Providence - プロビデンスの目")
 include(CTest)
 find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 set(EOP_DEPENDENCIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party" CACHE PATH "Directory containing renderer/ and dav1d/")
@@ -75,6 +75,15 @@ foreach(notice IN ITEMS LICENSE LICENSING.md THIRD_PARTY_NOTICES.txt)
   configure_file("${notice}" "${notice}" COPYONLY)
 endforeach()
 if(BUILD_TESTING)
+  if(NOT WIN32 AND NOT ANDROID)
+    add_executable(nimbus_stick_tuning_tests
+      "${CMAKE_CURRENT_SOURCE_DIR}/renderer/base/native/sagas/stick_tuning_tests.cpp")
+    target_compile_features(nimbus_stick_tuning_tests PRIVATE cxx_std_20)
+    target_include_directories(nimbus_stick_tuning_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/renderer/base/native/sagas"
+      "${CMAKE_CURRENT_SOURCE_DIR}/renderer/base/graphics/aurora/include")
+    add_test(NAME stick_tuning COMMAND nimbus_stick_tuning_tests)
+  endif()
   add_test(NAME psp_shader_inventory COMMAND "${Python3_EXECUTABLE}" -IB
     "${CMAKE_CURRENT_SOURCE_DIR}/renderer/base/graphics/gecore/tests/fastrows/check_inventory.py")
   if(TARGET nimbus_agb_assets_tests AND NOT WIN32 AND NOT ANDROID)

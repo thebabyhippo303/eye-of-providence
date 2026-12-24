@@ -19,7 +19,8 @@
 #include "psp_input.hpp"
 #include "../../include/nimbus/dev_env.hpp"   // 2.2 NOPROF: the two debug logs (aspect, PS2 pad bits) are dev switches, NULL in a final release renderer
 #include "input_map.hpp"
-#include "touch_layouts.hpp"     // 2.2 TOUCH lane's per-game touch layouts (data; the Controls page offers a game's layouts by name)
+#include "touch_layouts.hpp"
+#include "stick_tuning.hpp"     // 2.2 TOUCH lane's per-game touch layouts (data; the Controls page offers a game's layouts by name)
 #include <imgui.h>
 #include <fstream>
 #include <filesystem>
@@ -135,11 +136,15 @@ struct SettingsMenu {
  int force_tab=-1;
  void toggle_nav(bool on){ImGuiIO& io=ImGui::GetIO();if(on){io.ConfigFlags|=ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard;focus_menu=true;}
   else io.ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);}
- void toggle(){open=!open;if(controls)controls->paused=open&&settings.get("pause_in_menu",1)&&!netplay.active();   // netplay: the menu never pauses (live_graphics update_pause)
+ void toggle(){open=!open;if(!open)binding.clear();if(controls)controls->paused=open&&settings.get("pause_in_menu",1)&&!netplay.active();   // netplay: the menu never pauses (live_graphics update_pause)
   // Controller navigation only while the menu is up (the game owns the pad otherwise).
   toggle_nav(open);esc_close=false;}
  // Once a frame (live_graphics.cpp overlay): the toast, then the menu when it is open (providence_menu.hpp).
- void draw(const HudMetrics& m){providence_menu_frame(*this,m);}
+ void draw(const HudMetrics& m){
+  if(open){ImGuiIO& io=ImGui::GetIO();
+   if(!binding.empty())io.ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);
+   else io.ConfigFlags|=ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard;}
+  providence_menu_frame(*this,m);}
  bool focus_menu=false,was_open=false,esc_close=false;   // was_open: the menu's state last frame; esc_close: Esc asked a list or the quit question to close (on_key)
  void set_scale(unsigned k){k=std::clamp(k,1u,6u);look=Look::Settings;apply_scale(k);settings.set("scale",int(k));apply_textures();}
  // The EFB is the console's 640 x 528 (Budokai renders its shadow maps below row 480), the VI shows 640 x 480 of it.
@@ -865,8 +870,99 @@ struct SettingsMenu {
   if(files.empty())note("No save states yet.");
  }
 
- // ---- CONTROLS: per-port device, press-to-bind, deadzones; the PSP table; the touch layer (Android) ---------------------------
+ // ---- CONTROLS: per-port device, press-to-bind, deadzones, invert/sensitivity, live stick monitor ---------------------------
  int ctl_port=0;std::string binding;bool binding_axis=false;PADButton bind_button=0;PADAxis bind_axis=0;std::chrono::steady_clock::time_point bind_start;
+ std::array<int,SDL_GAMEPAD_AXIS_COUNT> bind_axis_base{};
+ std::uint64_t bind_buttons_held=0;
+ LivePadPreview live_pad_preview[4]{};
+ std::string port_key(unsigned port,const char* suffix)const{return "pad"+std::to_string(port+1)+":"+suffix;}
+ StickTuning stick_tuning_for(unsigned port,bool touch_cstick=false)const{
+  StickTuning t{};
+  t.inv_lx=settings.get(port_key(port,"inv_lx"),0)!=0;
+  t.inv_ly=settings.get(port_key(port,"inv_ly"),0)!=0;
+  t.inv_rx=settings.get(port_key(port,"inv_rx"),0)!=0;
+  t.inv_ry=settings.get(port_key(port,"inv_ry"),0)!=0;
+  t.swap_sticks=settings.get(port_key(port,"swap_sticks"),0)!=0;
+  t.right_sens=touch_cstick?std::clamp(settings.get("android_touch_cstick_sens",3),1,10)
+                           :std::clamp(settings.get(port_key(port,"rs_sens"),3),1,10);
+  return t;
+ }
+ void capture_bind_baseline(){
+  bind_axis_base.fill(0);
+  bind_buttons_held=0;
+  const s32 idx=PADGetIndexForPort(ctl_port);
+  if(idx<0)return;
+  if(SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx))){
+   for(int i=0;i<SDL_GAMEPAD_AXIS_COUNT;i++)bind_axis_base[i]=SDL_GetGamepadAxis(g,SDL_GamepadAxis(i));
+   const int nb=std::min<int>(SDL_GAMEPAD_BUTTON_COUNT,64);
+   for(int b=0;b<nb;b++)if(SDL_GetGamepadButton(g,SDL_GamepadButton(b)))bind_buttons_held|=(1ull<<b);
+  }
+ }
+ s32 poll_pressed_button_after_release(){
+  const s32 idx=PADGetIndexForPort(ctl_port);
+  if(idx<0)return -1;
+  SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx));
+  if(!g)return -1;
+  const int nb=std::min<int>(SDL_GAMEPAD_BUTTON_COUNT,64);
+  for(int b=0;b<nb;b++){
+   const bool down=SDL_GetGamepadButton(g,SDL_GamepadButton(b));
+   const std::uint64_t bit=1ull<<b;
+   if(!down){bind_buttons_held&=~bit;}
+   else if((bind_buttons_held&bit)==0){return b;}
+  }
+  return -1;
+ }
+ PADSignedNativeAxis poll_pulled_axis_from_baseline(){
+  const s32 idx=PADGetIndexForPort(ctl_port);
+  if(idx<0)return {-1,AXIS_SIGN_POSITIVE};
+  SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx));
+  if(!g)return PADGetNativeAxisPulled(ctl_port);
+  PADSignedNativeAxis best{-1,AXIS_SIGN_POSITIVE};
+  int bestScore=0;
+  for(int i=0;i<SDL_GAMEPAD_AXIS_COUNT;i++){
+   const int cur=SDL_GetGamepadAxis(g,SDL_GamepadAxis(i));
+   const bool trig=(i==SDL_GAMEPAD_AXIS_LEFT_TRIGGER||i==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+   aurora::pad::update_bind_axis_baseline(bind_axis_base[i],cur,trig);
+   const int delta=cur-bind_axis_base[i];
+   if(trig){
+    if(cur>=16384&&delta>=8000&&delta>bestScore){bestScore=delta;best={i,AXIS_SIGN_POSITIVE};}
+   }else{
+    if(std::abs(cur)>=16384&&std::abs(delta)>=14000&&std::abs(delta)>bestScore){
+     bestScore=std::abs(delta);
+     best={i,cur<0?AXIS_SIGN_NEGATIVE:AXIS_SIGN_POSITIVE};
+    }
+   }
+  }
+  return best;
+ }
+ void draw_live_stick_monitor(unsigned port,input::System s){
+  const auto& lp=live_pad_preview[port<4?port:0];
+  ImDrawList* dl=ImGui::GetWindowDrawList();
+  const float colw=nui::S().colw>0.f?nui::S().colw:ImGui::GetContentRegionAvail().x;
+  const float h=98.f,r=34.f;
+  ImGui::SetCursorPosX(nui::S().colx);
+  ImGui::Dummy(ImVec2(colw,h));
+  const ImVec2 p0=ImGui::GetItemRectMin(),p1=ImGui::GetItemRectMax();
+  const float avail=p1.x-p0.x;
+  dl->AddRectFilled(p0,p1,IM_COL32(18,22,34,190),10.f);
+  dl->AddRect(p0,p1,IM_COL32(95,112,150,90),10.f);
+  auto draw_pad=[&](float cx,float cy,int vx,int vy,const char* title){
+   dl->AddCircleFilled(ImVec2(cx,cy),r,IM_COL32(10,13,22,220),32);
+   dl->AddCircle(ImVec2(cx,cy),r,IM_COL32(115,138,180,140),32,1.5f);
+   dl->AddLine(ImVec2(cx-r,cy),ImVec2(cx+r,cy),IM_COL32(90,105,135,70),1.f);
+   dl->AddLine(ImVec2(cx,cy-r),ImVec2(cx,cy+r),IM_COL32(90,105,135,70),1.f);
+   const float px=cx+(vx/127.f)*(r-4.f),py=cy-(vy/127.f)*(r-4.f);
+   dl->AddLine(ImVec2(cx,cy),ImVec2(px,py),IM_COL32(120,210,255,180),2.f);
+   dl->AddCircleFilled(ImVec2(px,py),5.f,IM_COL32(255,210,95,255),16);
+   char buf[48];std::snprintf(buf,sizeof buf,"%s (%d, %d)",title,vx,vy);
+   dl->AddText(ImVec2(cx+r+12.f,cy-8.f),IM_COL32(226,232,244,240),buf);
+  };
+  const float midY=p0.y+h*0.5f;
+  draw_pad(p0.x+r+16.f,midY,int(lp.sx),int(lp.sy),"Left");
+  if(s!=input::System::GBA)draw_pad(p0.x+avail*0.50f+r,midY,int(lp.cx),int(lp.cy),s==input::System::GC?"C-stick":"Right");
+  char tbuf[64];std::snprintf(tbuf,sizeof tbuf,"L: %3u   R: %3u",unsigned(lp.tl),unsigned(lp.tr));
+  dl->AddText(ImVec2(p0.x+r+16.f+r+12.f,midY+12.f),IM_COL32(160,178,208,220),tbuf);
+ }
  static constexpr PADButton kButtons[]={PAD_BUTTON_A,PAD_BUTTON_B,PAD_BUTTON_X,PAD_BUTTON_Y,PAD_TRIGGER_Z,PAD_BUTTON_START,PAD_TRIGGER_L,PAD_TRIGGER_R,PAD_BUTTON_UP,PAD_BUTTON_DOWN,PAD_BUTTON_LEFT,PAD_BUTTON_RIGHT};
  static constexpr PADAxis kAxes[]={PAD_AXIS_LEFT_Y_POS,PAD_AXIS_LEFT_Y_NEG,PAD_AXIS_LEFT_X_NEG,PAD_AXIS_LEFT_X_POS,PAD_AXIS_RIGHT_Y_POS,PAD_AXIS_RIGHT_Y_NEG,PAD_AXIS_RIGHT_X_NEG,PAD_AXIS_RIGHT_X_POS,PAD_AXIS_TRIGGER_L,PAD_AXIS_TRIGGER_R};
  static const char* button_label(PADButton b){const char* n=PADGetButtonName(b);return n?n:"?";}
@@ -890,10 +986,15 @@ struct SettingsMenu {
  void poll_controller_binding(){
   if(input_pad_binding()){poll_source_axis();return;}
   if(binding.empty()||binding.rfind("hotkey:",0)==0||binding.rfind("padkey:",0)==0||input_key_binding()||PADGetIndexForPort(ctl_port)<0)return;
-  if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(250))return;  // let the click settle
-  if(!binding_axis){const s32 b=PADGetNativeButtonPressed(ctl_port);if(b>=0){PADSetButtonMapping(ctl_port,{u32(b),bind_button});PADSerializeMappings();binding.clear();}}
-  else{const PADSignedNativeAxis ax=PADGetNativeAxisPulled(ctl_port);if(ax.nativeAxis>=0){PADSetAxisMapping(ctl_port,{ax,-1,bind_axis});PADSerializeMappings();binding.clear();}
-   else{const s32 b=PADGetNativeButtonPressed(ctl_port);if(b>=0){PADSetAxisMapping(ctl_port,{{-1,AXIS_SIGN_POSITIVE},b,bind_axis});PADSerializeMappings();binding.clear();}}}
+  if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(100))return;  // brief bounce guard; held-button latch prevents A-open capture
+  if(!binding_axis){
+   const s32 b=poll_pressed_button_after_release();
+   if(b>=0){PADSetButtonMapping(ctl_port,{u32(b),bind_button});PADSerializeMappings();show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b))));binding.clear();}
+  }else{
+   const PADSignedNativeAxis ax=poll_pulled_axis_from_baseline();
+   if(ax.nativeAxis>=0){PADSetAxisMapping(ctl_port,{ax,-1,bind_axis});PADSerializeMappings();const char* an=PADGetNativeAxisName(ax);show_toast("Bound "+binding_label+" to "+std::string(an?an:"axis"));binding.clear();}
+   else{const s32 b=poll_pressed_button_after_release();if(b>=0){PADSetAxisMapping(ctl_port,{{-1,AXIS_SIGN_POSITIVE},b,bind_axis});PADSerializeMappings();show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b))));binding.clear();}}
+  }
  }
  // The ports a console has for the PAD rows (the GBA: two linked consoles in local play; the PS2: its two ports; the GameCube: four)
  int port_count()const{return sys()==input::System::GC?4:2;}
@@ -924,13 +1025,28 @@ struct SettingsMenu {
     else{const char* n=PADGetNameForControllerIndex(u32(cur));PADSetPortForIndex(u32(cur),u32(ctl_port));if(ctl_port==0)PADSetKeyboardActive(0,false);settings.set("pad"+std::to_string(ctl_port+1)+":device",n?n:"controller");}}}
   if(PADCount()==0)note("No controller is connected. Plug one in (Xbox, PlayStation, Switch and most others work); it appears here.");
   if(index<0&&!keyboard){note("This port has no controller.");return;}
+  head("STICKS");
+  draw_live_stick_monitor(u32(ctl_port),s);
+  if(!keyboard){if(PADDeadZones* dz=PADGetDeadZones(ctl_port)){int st=(dz->stickDeadZone*100+16383)/32767,cs=(dz->substickDeadZone*100+16383)/32767;
+    if(slider_row("##dz1",kIcPad,"Left stick deadzone","How far the stick moves before the game sees it",&st,0,60,"%d%%")){dz->useDeadzones=true;dz->stickDeadZone=u16(st*32767/100);PADSerializeMappings();}
+    if(s!=input::System::GBA&&slider_row("##dz2",kIcPad,s==input::System::GC?"C-stick deadzone":"Right stick deadzone",nullptr,&cs,0,60,"%d%%")){dz->useDeadzones=true;dz->substickDeadZone=u16(cs*32767/100);PADSerializeMappings();}}}
+  if(s!=input::System::GBA){
+   slider(s==input::System::GC?"C-stick sensitivity":"Right stick sensitivity",port_key(u32(ctl_port),"rs_sens"),1,10,3,"%d / 10","3 is stock 1:1; 1-2 slower, 4-10 faster ramp",kIcPad);
+  }
+  check("Invert left stick X",port_key(u32(ctl_port),"inv_lx"),0,nullptr,kIcPad);
+  check("Invert left stick Y",port_key(u32(ctl_port),"inv_ly"),0,nullptr,kIcPad);
+  if(s!=input::System::GBA){
+   check(s==input::System::GC?"Invert C-stick X":"Invert right stick X",port_key(u32(ctl_port),"inv_rx"),0,nullptr,kIcPad);
+   check(s==input::System::GC?"Invert C-stick Y":"Invert right stick Y",port_key(u32(ctl_port),"inv_ry"),0,nullptr,kIcPad);
+   check(s==input::System::GC?"Swap left stick and C-stick":"Swap left and right sticks",port_key(u32(ctl_port),"swap_sticks"),0,nullptr,kIcPad);
+  }
   if(!binding.empty())note((keyboard?"Press a key for ":"Press a button or move a stick for ")+(binding_label.empty()?binding:binding_label)+cancel_hint(),kGold);
   head("BUTTONS");
   u32 nb=0,na=0,kb=0,ka=0;PADButtonMapping* bm=keyboard?nullptr:PADGetButtonMappings(ctl_port,&nb);PADAxisMapping* am=keyboard?nullptr:PADGetAxisMappings(ctl_port,&na);
   PADKeyButtonBinding* kbm=keyboard?PADGetKeyButtonBindings(0,&kb):nullptr;PADKeyAxisBinding* kam=keyboard?PADGetKeyAxisBindings(0,&ka):nullptr;
   auto row=[&](const char* name,const std::string& display,const std::string& bound,bool axis,PADButton b,PADAxis a){   // name = the saved key (GameCube names, so old bindings stay valid); display = this console's name for it
    const bool waiting=binding==name;const Pill p{waiting?"PRESS...":bound.c_str(),waiting};
-   if(pill_row(name,kNone,display.c_str(),nullptr,&p,1)==0){if(waiting&&clicked()){binding.clear();return;}binding=name;binding_label=display;binding_axis=axis;bind_button=b;bind_axis=a;bind_start=std::chrono::steady_clock::now();}};
+   if(pill_row(name,kNone,display.c_str(),nullptr,&p,1)==0){if(waiting&&clicked()){binding.clear();return;}binding=name;binding_label=display;binding_axis=axis;bind_button=b;bind_axis=a;bind_start=std::chrono::steady_clock::now();capture_bind_baseline();}};
   for(PADButton b:kButtons){std::string bound="-";
    if(keyboard){for(u32 i=0;i<kb;i++)if(kbm[i].padButton==b&&kbm[i].scancode>=0)bound=SDL_GetScancodeName(SDL_Scancode(kbm[i].scancode));}
    else{for(u32 i=0;i<nb;i++)if(bm[i].padButton==b&&bm[i].nativeButton>=0){const char* n=PADGetNativeButtonName(bm[i].nativeButton);bound=n?n:"?";}
@@ -944,11 +1060,9 @@ struct SettingsMenu {
    if(s==input::System::GBA&&(a==PAD_AXIS_RIGHT_X_POS||a==PAD_AXIS_RIGHT_X_NEG||a==PAD_AXIS_RIGHT_Y_POS||a==PAD_AXIS_RIGHT_Y_NEG))continue;   // the GBA has no second stick
    char label[64];std::snprintf(label,sizeof label,"%s %s",axis_label(a),PADGetAxisDirectionLabel(a)?PADGetAxisDirectionLabel(a):"");row(label,axis_display(a),bound,true,0,a);}
   extra_rows(keyboard);
-  if(!keyboard){if(PADDeadZones* dz=PADGetDeadZones(ctl_port)){int st=dz->stickDeadZone*100/32767,cs=dz->substickDeadZone*100/32767;
-    head("STICKS");
-    if(slider_row("##dz1",kIcPad,"Left stick deadzone","How far the stick moves before the game sees it",&st,0,60,"%d%%")){dz->useDeadzones=true;dz->stickDeadZone=u16(st*32767/100);PADSerializeMappings();}
-    if(s!=input::System::GBA&&slider_row("##dz2",kIcPad,s==input::System::GC?"C-stick deadzone":"Right stick deadzone",nullptr,&cs,0,60,"%d%%")){dz->useDeadzones=true;dz->substickDeadZone=u16(cs*32767/100);PADSerializeMappings();}}}
   if(action_row("##restore",kIcRestore,"Restore the defaults for this device",nullptr,nullptr,false)){erase_input_keys(keyboard?"extra:key:":"extra:pad:");
+   for(const char* suf:{"inv_lx","inv_ly","inv_rx","inv_ry","swap_sticks","rs_sens"})settings.values.erase(port_key(u32(ctl_port),suf));
+   settings.save();
    if(keyboard){for(auto it=settings.values.begin();it!=settings.values.end();)it=it->first.rfind("pad1:",0)==0&&it->first!="pad1:device"?settings.values.erase(it):std::next(it);settings.save();show_toast("Keyboard defaults apply at the next launch");}
    else{PADRestoreDefaultMapping(ctl_port);PADSerializeMappings();show_toast("Controller defaults restored");}}
  }
@@ -1106,6 +1220,7 @@ struct SettingsMenu {
   check("Hide them when a controller is connected","android_touch_hide_gamepad",1,nullptr,kIcPad);
   slider("Opacity","android_touch_opacity",30,90,65,"%d%%","How solid the buttons are drawn",kIcEye,5);
   check("Floating stick and D-pad","android_touch_float",0,"They centre where your thumb lands; off: fixed where they are drawn",kIcHand);
+  if(s!=input::System::GBA)slider(s==input::System::GC?"Touch C-stick sensitivity":"Touch right stick sensitivity","android_touch_cstick_sens",1,10,3,"%d / 10","Separate from physical controller sensitivity (default 3 for smoother touch camera)",kIcTouch);
   if(s==input::System::GBA)check("Analog stick","android_touch_gba_stick",0,"A stick that moves the D-pad; both work together",kIcPad);
   // TOUCH17: face buttons (X / Triangle / Square / Circle): one diamond on a grid with a spacing slider, or separate; the same settings the editor
   // shows. PSP and PS2 fighters share these controls except where a custom

@@ -20,6 +20,7 @@
 #include <imgui.h>
 #include "providence_art.hpp"
 #include "gamecube_touch.hpp"
+#include "stick_tuning.hpp"
 #include <array>
 #include <cmath>
 #include <algorithm>
@@ -784,6 +785,7 @@ struct AndroidTouch {
     if(is_race()){dx=(f.x-f.ax)*size.x/(c.r*kSteerRange*size.y);dy=driving==0?-(f.y-f.ay)/(c.r*kSteerRange):0.f;} // racing: X only while driving (or unknown); both axes in menus (the game's menus read the nub)
     float length=std::sqrt(dx*dx+dy*dy);
     if(length<=.08f){dx=dy=0;}else{float gain=(std::min(length,1.f)-.08f)/(.92f*length);dx*=gain;dy*=gain;}
+    if(f.target==kCStick)apply_touch_cstick_curve(dx,dy);
     int x=int(std::round(dx*127)),y=int(std::round(dy*127));
     if(f.target==0){sx=x;sy=y;if(is_gba()&&gbaStick)buttons|=stick_to_dpad_bits(dx,dy);}else{cx=x;cy=y;} // GBA stick also drives the 8-way pad
    }else if(f.target==kDPad){ // true 8-way from the (possibly recentred) anchor: slide to roll between directions, hysteresis for a clean cardinal return, ORed across fingers

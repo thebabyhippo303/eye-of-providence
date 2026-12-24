@@ -13,19 +13,25 @@
 namespace aurora::input {
 extern Module Log;
 
+inline constexpr uint16_t kDefaultStickDeadZone = 4587;  // 14%: clears GC PADClamp minStick=15 on light pushes
+
+inline constexpr PADDeadZones default_dead_zones() noexcept {
+  return PADDeadZones{
+      .emulateTriggers = true,
+      .useDeadzones = true,
+      .stickDeadZone = kDefaultStickDeadZone,
+      .substickDeadZone = kDefaultStickDeadZone,
+      .leftTriggerActivationZone = 31150,
+      .rightTriggerActivationZone = 31150,
+  };
+}
+
 struct GameController {
   SDL_Gamepad* m_controller = nullptr;
   bool m_isGameCube = false;
   Sint32 m_index = -1;
   bool m_hasRumble = false;
-  PADDeadZones m_deadZones{
-      .emulateTriggers = true,
-      .useDeadzones = true,
-      .stickDeadZone = 8000,
-      .substickDeadZone = 8000,
-      .leftTriggerActivationZone = 31150,
-      .rightTriggerActivationZone = 31150,
-  };
+  PADDeadZones m_deadZones = default_dead_zones();
   uint16_t m_vid = 0;
   uint16_t m_pid = 0;
   std::array<PADButtonMapping, PAD_BUTTON_COUNT> m_buttonMapping{};

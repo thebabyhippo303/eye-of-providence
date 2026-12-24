@@ -826,14 +826,19 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
 #endif
   NIMBUS_PSP_POLL(menu_open||menu.end_on)for(unsigned i=0;i<4;i++){const auto& p=pads[i];
    std::uint16_t buttons=std::uint16_t(p.button|menu.pad_extra_bits(i));std::int8_t sx=p.stickX,sy=p.stickY,cx=p.substickX,cy=p.substickY;std::uint8_t tl=p.triggerLeft,tr=p.triggerRight;
+   s::apply_stick_tuning(menu.stick_tuning_for(i,false),sx,sy,cx,cy);
 #if defined(__ANDROID__)
-   if(i==0){{unsigned tb=touch.buttons;NIMBUS_PS2_TOUCH_BITS(tb) buttons|=std::uint16_t(tb);}if(touch.sx||touch.sy){sx=touch.sx;sy=touch.sy;}if(touch.cx||touch.cy){cx=touch.cx;cy=touch.cy;}if(touch.buttons&0x40)tl=255;if(touch.buttons&0x20)tr=255;}
+   if(i==0){{unsigned tb=touch.buttons;NIMBUS_PS2_TOUCH_BITS(tb) buttons|=std::uint16_t(tb);}
+    if(touch.sx||touch.sy){sx=touch.sx;sy=touch.sy;}
+    if(touch.cx||touch.cy){std::int8_t dsx=0,dsy=0,tcx=touch.cx,tcy=touch.cy;auto tt=menu.stick_tuning_for(0,true);tt.swap_sticks=false;s::apply_stick_tuning(tt,dsx,dsy,tcx,tcy);cx=tcx;cy=tcy;}
+    if(touch.buttons&0x40)tl=255;if(touch.buttons&0x20)tr=255;}
 #endif
+   menu.live_pad_preview[i]={sx,sy,cx,cy,tl,tr,buttons,p.err};
    if(menu_open){input_mask[i]=buttons;buttons=0;sx=sy=cx=cy=0;tl=tr=0;}
    else{if(menu.end_on)input_mask[i]|=buttons&std::uint16_t(PAD_BUTTON_A|PAD_BUTTON_B|PAD_BUTTON_START);   // 2.2 MENU: the session-end card takes only its OK buttons, held ones until released
     input_mask[i]&=buttons;buttons&=std::uint16_t(~input_mask[i]);}
    SagasLivePad state{i,buttons,sx,sy,cx,cy,tl,tr,p.err};
-   {static std::uint32_t last_in[4]={0xFFFFFFFFu,0xFFFFFFFFu,0xFFFFFFFFu,0xFFFFFFFFu};const std::uint32_t key=std::uint32_t(buttons)|std::uint32_t(std::uint8_t(sx))<<16|std::uint32_t(std::uint8_t(sy))<<24;if(s::input::input_log()&&key!=last_in[i]){std::fprintf(stderr,"[input] port %u pad bits 0x%04x stick %d,%d err %d\n",i,unsigned(buttons),int(sx),int(sy),int(p.err));last_in[i]=key;}}
+   {static std::uint64_t last_in[4]={~0ull,~0ull,~0ull,~0ull};const std::uint64_t key=std::uint64_t(buttons)|(std::uint64_t(std::uint8_t(sx))<<16)|(std::uint64_t(std::uint8_t(sy))<<24)|(std::uint64_t(std::uint8_t(cx))<<32)|(std::uint64_t(std::uint8_t(cy))<<40);if(s::input::input_log()&&key!=last_in[i]){std::fprintf(stderr,"[input] port %u pad bits 0x%04x stick %d,%d cstick %d,%d err %d\n",i,unsigned(buttons),int(sx),int(sy),int(cx),int(cy),int(p.err));last_in[i]=key;}}
 #if defined(__ANDROID__)
    if(i==0)state.error=0;
 #endif

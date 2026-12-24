@@ -3,15 +3,17 @@
 #include "../../internal.hpp"
 #include "../../fs_helper.hpp"
 #include <aurora/compat/controller.h>
+#include <aurora/compat/stick_math.hpp>
 #include <aurora/compat/serial.h>
 #include <SDL3/SDL_mouse.h>
 
 #include <array>
+#include <cmath>
 #include <sys/stat.h>
 #include <ranges>
 
 namespace {
-constexpr int32_t k_mappingsFileVersion = 4;
+constexpr int32_t k_mappingsFileVersion = 5;
 constexpr int32_t k_minMappingsFileVersion = 3;
 
 std::array<PADButtonMapping, PAD_BUTTON_COUNT> g_defaultButtonsStandard{{
@@ -511,9 +513,32 @@ void __PADLoadMapping(aurora::input::GameController* controller) /*  NOLINT(*-re
 
   controller->m_mappingLoaded = true;
 
-  const auto path = fmt::format("{}/{}_{:04X}_{:04X}.controller", basePath, PADGetName(playerIndex), controller->m_vid,
-                                controller->m_pid);
+  auto sanitize_name = [](const char* raw) -> std::string {
+    std::string out = raw ? raw : "controller";
+    for (char& ch : out) {
+      if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+        ch = '_';
+      }
+    }
+    return out;
+  };
+  const std::string cleanName = sanitize_name(PADGetName(playerIndex));
+  const auto portPath = fmt::format("{}/{}_{:04X}_{:04X}_p{}.controller", basePath, cleanName,
+                                    controller->m_vid, controller->m_pid, playerIndex);
+  const auto cleanPath = fmt::format("{}/{}_{:04X}_{:04X}.controller", basePath, cleanName,
+                                     controller->m_vid, controller->m_pid);
+  const auto legacyPath = fmt::format("{}/{}_{:04X}_{:04X}.controller", basePath, PADGetName(playerIndex),
+                                      controller->m_vid, controller->m_pid);
+  std::string path = controller->m_isGameCube ? cleanPath : portPath;
   SDL_IOStream* file = SDL_IOFromFile(path.c_str(), "rb");
+  if (file == nullptr && path != cleanPath) {
+    path = cleanPath;
+    file = SDL_IOFromFile(path.c_str(), "rb");
+  }
+  if (file == nullptr && legacyPath != cleanPath) {
+    path = legacyPath;
+    file = SDL_IOFromFile(path.c_str(), "rb");
+  }
   if (file == nullptr) {
     return;
   }
@@ -554,11 +579,21 @@ void __PADLoadMapping(aurora::input::GameController* controller) /*  NOLINT(*-re
   if (!isGameCube) {
     SDL_ReadIO(file, &controller->m_rumbleIntensityLow, sizeof(u16));
     SDL_ReadIO(file, &controller->m_rumbleIntensityHigh, sizeof(u16));
-    if (version >= k_mappingsFileVersion) {
+    if (version >= 4) {
       SDL_ReadIO(file, &controller->m_forceDeviceRumble, sizeof(bool));
     }
   }
   SDL_CloseIO(file);
+
+  // Migrate legacy 24% (8000) default deadzone from pre-v5 controller files to 14% (4587).
+  if (version < 5) {
+    if (controller->m_deadZones.stickDeadZone == 8000) {
+      controller->m_deadZones.stickDeadZone = aurora::input::kDefaultStickDeadZone;
+    }
+    if (controller->m_deadZones.substickDeadZone == 8000) {
+      controller->m_deadZones.substickDeadZone = aurora::input::kDefaultStickDeadZone;
+    }
+  }
 
   bool axisCorrupt = false;
   for (uint32_t i = 0; i < PAD_AXIS_COUNT; ++i) {
@@ -585,6 +620,29 @@ void __PADLoadMapping(aurora::input::GameController* controller) /*  NOLINT(*-re
                             playerIndex);
     __PADSetDefaultMapping(controller);
   }
+
+  // Repair colliding stick halves saved by older releases (e.g. half-rebound Up/Down on the same sign).
+  static constexpr std::array<std::pair<PADAxis, PADAxis>, 4> kStickPairs{{
+      {PAD_AXIS_LEFT_X_POS, PAD_AXIS_LEFT_X_NEG},
+      {PAD_AXIS_LEFT_Y_POS, PAD_AXIS_LEFT_Y_NEG},
+      {PAD_AXIS_RIGHT_X_POS, PAD_AXIS_RIGHT_X_NEG},
+      {PAD_AXIS_RIGHT_Y_POS, PAD_AXIS_RIGHT_Y_NEG},
+  }};
+  for (const auto& [posA, negA] : kStickPairs) {
+    auto itP = std::ranges::find_if(controller->m_axisMapping, [posA](const auto& m) { return m.padAxis == posA; });
+    auto itN = std::ranges::find_if(controller->m_axisMapping, [negA](const auto& m) { return m.padAxis == negA; });
+    if (itP != controller->m_axisMapping.end() && itN != controller->m_axisMapping.end() &&
+        itP->nativeAxis.nativeAxis >= 0 &&
+        itP->nativeAxis.nativeAxis == itN->nativeAxis.nativeAxis &&
+        itP->nativeAxis.sign == itN->nativeAxis.sign) {
+      aurora::input::Log.warn("__PADLoadMapping port={}: repairing colliding stick pair ({}/{}) to defaults",
+                              playerIndex, posA, negA);
+      auto defP = std::ranges::find_if(g_defaultAxes, [posA](const auto& m) { return m.padAxis == posA; });
+      auto defN = std::ranges::find_if(g_defaultAxes, [negA](const auto& m) { return m.padAxis == negA; });
+      if (defP != g_defaultAxes.end()) *itP = *defP;
+      if (defN != g_defaultAxes.end()) *itN = *defN;
+    }
+  }
 }
 
 static void EnsureMappingLoaded(aurora::input::GameController* controller) {
@@ -593,8 +651,7 @@ static void EnsureMappingLoaded(aurora::input::GameController* controller) {
   }
 }
 
-static Sint16 _get_axis_value(const aurora::input::GameController* controller, //  NOLINT(*-reserved-identifier)
-                              PADAxis axis) {
+static int32_t _get_half_axis(const aurora::input::GameController* controller, PADAxis axis) {
   const auto iter =
       std::ranges::find_if(controller->m_axisMapping, [axis](const auto& pair) { return pair.padAxis == axis; });
   if (iter == controller->m_axisMapping.end()) {
@@ -603,18 +660,20 @@ static Sint16 _get_axis_value(const aurora::input::GameController* controller, /
 
   if (iter->nativeAxis.nativeAxis != -1) {
     const auto [nativeAxis, sign] = iter->nativeAxis;
-    // clamp value to avoid overflow when casting to Sint16 if -32768 is negated
-    return static_cast<Sint16>(
-        std::min(SDL_GetGamepadAxis(controller->m_controller, static_cast<SDL_GamepadAxis>(nativeAxis)) * sign,
-                 SDL_JOYSTICK_AXIS_MAX));
+    const int32_t raw = static_cast<int32_t>(
+        SDL_GetGamepadAxis(controller->m_controller, static_cast<SDL_GamepadAxis>(nativeAxis)));
+    const int32_t signedVal = raw * static_cast<int32_t>(sign);
+    return std::clamp<int32_t>(signedVal, 0, SDL_JOYSTICK_AXIS_MAX);
   }
 
-  assert(iter->nativeButton != -1);
-  if (SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(iter->nativeButton))) {
+  if (iter->nativeButton != -1 &&
+      SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(iter->nativeButton))) {
     return SDL_JOYSTICK_AXIS_MAX;
   }
   return 0;
 }
+
+// Radial deadzone scaling is shared via aurora::pad::apply_radial_deadzone (stick_math.hpp).
 
 static void neutralize_status(PADStatus& status) {
   status.button = 0;
@@ -807,65 +866,26 @@ u32 PADRead(PADStatus* status) {
         }
       }
 
-      const auto xlPos = _get_axis_value(controller, PAD_AXIS_LEFT_X_POS);
-      const auto xlNeg = _get_axis_value(controller, PAD_AXIS_LEFT_X_NEG);
-      const auto ylPos = _get_axis_value(controller, PAD_AXIS_LEFT_Y_POS);
-      const auto ylNeg = _get_axis_value(controller, PAD_AXIS_LEFT_Y_NEG);
-
-      auto xl = static_cast<Sint16>((xlPos + -xlNeg) / 2);
-      // SDL's gamepad y-axis is inverted from GC's
-      auto yl = static_cast<Sint16>((-ylPos + ylNeg) / 2);
-      if (controller->m_deadZones.useDeadzones) {
-        if (std::abs(xl) > controller->m_deadZones.stickDeadZone) {
-          xl /= 256;
-        } else {
-          xl = 0;
-        }
-        if (std::abs(yl) > controller->m_deadZones.stickDeadZone) {
-          yl = static_cast<Sint16>(-(yl + 1u) / 256u);
-        } else {
-          yl = 0;
-        }
-      } else {
-        xl /= 256;
-        yl = static_cast<Sint16>(-(yl + 1u) / 256u);
-      }
+      const int32_t xlRaw = _get_half_axis(controller, PAD_AXIS_LEFT_X_POS) - _get_half_axis(controller, PAD_AXIS_LEFT_X_NEG);
+      const int32_t ylRaw = _get_half_axis(controller, PAD_AXIS_LEFT_Y_POS) - _get_half_axis(controller, PAD_AXIS_LEFT_Y_NEG);
+      int8_t xl = 0, yl = 0;
+      aurora::pad::apply_radial_deadzone(xlRaw, ylRaw, controller->m_deadZones.useDeadzones, controller->m_deadZones.stickDeadZone, xl, yl);
 
       // Added to the keyboard's stick on this port (above), not in its place: with a controller and the keyboard
       // on one port, either one moves the stick.
       status[i].stickX = static_cast<int8_t>(std::clamp(static_cast<int>(status[i].stickX) + xl, -127, 127));
       status[i].stickY = static_cast<int8_t>(std::clamp(static_cast<int>(status[i].stickY) + yl, -127, 127));
 
-      const auto xrPos = _get_axis_value(controller, PAD_AXIS_RIGHT_X_POS);
-      const auto xrNeg = _get_axis_value(controller, PAD_AXIS_RIGHT_X_NEG);
-      const auto yrPos = _get_axis_value(controller, PAD_AXIS_RIGHT_Y_POS);
-      const auto yrNeg = _get_axis_value(controller, PAD_AXIS_RIGHT_Y_NEG);
-
-      auto xr = static_cast<Sint16>((xrPos + -xrNeg) / 2);
-      // SDL's gamepad y-axis is inverted from GC's
-      auto yr = static_cast<Sint16>((-yrPos + yrNeg) / 2);
-      if (controller->m_deadZones.useDeadzones) {
-        if (std::abs(xr) > controller->m_deadZones.substickDeadZone) {
-          xr /= 256;
-        } else {
-          xr = 0;
-        }
-
-        if (std::abs(yr) > controller->m_deadZones.substickDeadZone) {
-          yr = static_cast<Sint16>(-(yr + 1u) / 256u);
-        } else {
-          yr = 0;
-        }
-      } else {
-        xr /= 256;
-        yr = static_cast<Sint16>(-(yr + 1u) / 256u);
-      }
+      const int32_t xrRaw = _get_half_axis(controller, PAD_AXIS_RIGHT_X_POS) - _get_half_axis(controller, PAD_AXIS_RIGHT_X_NEG);
+      const int32_t yrRaw = _get_half_axis(controller, PAD_AXIS_RIGHT_Y_POS) - _get_half_axis(controller, PAD_AXIS_RIGHT_Y_NEG);
+      int8_t xr = 0, yr = 0;
+      aurora::pad::apply_radial_deadzone(xrRaw, yrRaw, controller->m_deadZones.useDeadzones, controller->m_deadZones.substickDeadZone, xr, yr);
 
       status[i].substickX = static_cast<int8_t>(std::clamp(static_cast<int>(status[i].substickX) + xr, -127, 127));
       status[i].substickY = static_cast<int8_t>(std::clamp(static_cast<int>(status[i].substickY) + yr, -127, 127));
 
-      Sint16 tl = std::max(static_cast<Sint16>(0), _get_axis_value(controller, PAD_AXIS_TRIGGER_L));
-      Sint16 tr = std::max(static_cast<Sint16>(0), _get_axis_value(controller, PAD_AXIS_TRIGGER_R));
+      Sint16 tl = static_cast<Sint16>(_get_half_axis(controller, PAD_AXIS_TRIGGER_L));
+      Sint16 tr = static_cast<Sint16>(_get_half_axis(controller, PAD_AXIS_TRIGGER_R));
 
       if (controller->m_deadZones.emulateTriggers) {
         if (!leftTriggerSet && tl > controller->m_deadZones.leftTriggerActivationZone) {
@@ -1178,6 +1198,7 @@ void PADSetButtonMapping(const u32 port, const PADButtonMapping mapping) {
   if (controller == nullptr) {
     return;
   }
+  EnsureMappingLoaded(controller);
 
   const auto iter = std::ranges::find_if(controller->m_buttonMapping,
                                          [mapping](const auto& pair) { return mapping.padButton == pair.padButton; });
@@ -1207,16 +1228,46 @@ PADButtonMapping* PADGetButtonMappings(const u32 port, u32* buttonCount) {
   return controller->m_buttonMapping.data();
 }
 
+static int32_t _opposing_stick_axis(const PADAxis axis) {
+  switch (axis) {
+  case PAD_AXIS_LEFT_X_POS: return PAD_AXIS_LEFT_X_NEG;
+  case PAD_AXIS_LEFT_X_NEG: return PAD_AXIS_LEFT_X_POS;
+  case PAD_AXIS_LEFT_Y_POS: return PAD_AXIS_LEFT_Y_NEG;
+  case PAD_AXIS_LEFT_Y_NEG: return PAD_AXIS_LEFT_Y_POS;
+  case PAD_AXIS_RIGHT_X_POS: return PAD_AXIS_RIGHT_X_NEG;
+  case PAD_AXIS_RIGHT_X_NEG: return PAD_AXIS_RIGHT_X_POS;
+  case PAD_AXIS_RIGHT_Y_POS: return PAD_AXIS_RIGHT_Y_NEG;
+  case PAD_AXIS_RIGHT_Y_NEG: return PAD_AXIS_RIGHT_Y_POS;
+  default: return -1;
+  }
+}
+
 void PADSetAxisMapping(const u32 port, const PADAxisMapping mapping) {
   auto* controller = aurora::input::get_controller_for_player(port);
   if (controller == nullptr) {
     return;
   }
+  EnsureMappingLoaded(controller);
 
   const auto iter = std::ranges::find_if(controller->m_axisMapping,
                                          [mapping](const auto& pair) { return mapping.padAxis == pair.padAxis; });
   if (iter == controller->m_axisMapping.end()) {
     return;
+  }
+
+  // If the user rebinds one half of a stick to the exact native axis+sign currently held by
+  // its opposing half (e.g. inverting C-stick Up by pulling Down), automatically flip the
+  // opposing half to the opposite sign instead of leaving both halves cancelling to zero.
+  const int32_t oppAxis = _opposing_stick_axis(mapping.padAxis);
+  if (oppAxis >= 0 && mapping.nativeAxis.nativeAxis >= 0) {
+    const auto oppIt = std::ranges::find_if(controller->m_axisMapping,
+                                            [oppAxis](const auto& pair) { return pair.padAxis == static_cast<PADAxis>(oppAxis); });
+    if (oppIt != controller->m_axisMapping.end() &&
+        oppIt->nativeAxis.nativeAxis == mapping.nativeAxis.nativeAxis &&
+        oppIt->nativeAxis.sign == mapping.nativeAxis.sign) {
+      oppIt->nativeAxis.sign = (mapping.nativeAxis.sign == AXIS_SIGN_POSITIVE) ? AXIS_SIGN_NEGATIVE : AXIS_SIGN_POSITIVE;
+      oppIt->nativeButton = PAD_NATIVE_BUTTON_INVALID;
+    }
   }
 
   *iter = mapping;
@@ -1424,20 +1475,40 @@ void __PADWriteDeadZones(SDL_IOStream* file, // NOLINT(*-reserved-identifier)
 }
 
 void PADSerializeMappings() {
+  if (aurora::g_config.userPath == nullptr || aurora::g_config.userPath[0] == '\0') {
+    return;
+  }
   const std::filesystem::path basePath{aurora::g_config.userPath};
+  { std::error_code ec; std::filesystem::create_directories(basePath, ec); }
+
+  auto sanitize_name = [](std::string out) -> std::string {
+    if (out.empty()) out = "controller";
+    for (char& ch : out) {
+      if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+        ch = '_';
+      }
+    }
+    return out;
+  };
 
   for (auto& controller : aurora::input::g_GameControllers | std::views::values) {
+    const auto port = aurora::input::player_index(controller.m_index);
+    if (port < 0 || port >= PAD_MAX_CONTROLLERS) {
+      continue;
+    }
     EnsureMappingLoaded(&controller);
-    const auto filePath =
-        basePath / fmt::format("{}_{:04X}_{:04X}.controller", aurora::input::controller_name(controller.m_index),
-                               controller.m_vid, controller.m_pid);
+    const std::string cname = sanitize_name(aurora::input::controller_name(controller.m_index));
+    const auto filePath = controller.m_isGameCube
+        ? basePath / fmt::format("{}_{:04X}_{:04X}.controller", cname, controller.m_vid, controller.m_pid)
+        : basePath / fmt::format("{}_{:04X}_{:04X}_p{}.controller", cname, controller.m_vid, controller.m_pid, port);
     std::string filePathStr = fs_path_to_string(filePath);
 
     // don't truncate the file if it already exists
     const char* openMode = std::filesystem::exists(filePath) ? "r+b" : "wb";
     SDL_IOStream* file = SDL_IOFromFile(filePathStr.c_str(), openMode);
     if (file == nullptr) {
-      return;
+      aurora::input::Log.warn("PADSerializeMappings: failed to open '{}' for writing: {}", filePathStr, SDL_GetError());
+      continue;
     }
     SDL_SeekIO(file, 0, SDL_IO_SEEK_SET);
 
@@ -1483,6 +1554,7 @@ PADDeadZones* PADGetDeadZones(const u32 port) {
   if (controller == nullptr) {
     return nullptr;
   }
+  EnsureMappingLoaded(controller);
   return &controller->m_deadZones;
 }
 
@@ -1561,7 +1633,16 @@ const char* PADGetAxisDirectionLabel(const PADAxis axis) {
 }
 
 const char* PADGetNativeAxisName(PADSignedNativeAxis axis) {
-  return SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(axis.nativeAxis));
+  const bool neg = axis.sign == AXIS_SIGN_NEGATIVE;
+  switch (static_cast<SDL_GamepadAxis>(axis.nativeAxis)) {
+  case SDL_GAMEPAD_AXIS_LEFTX: return neg ? "Left Stick Left" : "Left Stick Right";
+  case SDL_GAMEPAD_AXIS_LEFTY: return neg ? "Left Stick Up" : "Left Stick Down";
+  case SDL_GAMEPAD_AXIS_RIGHTX: return neg ? "Right Stick Left" : "Right Stick Right";
+  case SDL_GAMEPAD_AXIS_RIGHTY: return neg ? "Right Stick Up" : "Right Stick Down";
+  case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: return "Left Trigger";
+  case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return "Right Trigger";
+  default: return SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(axis.nativeAxis));
+  }
 }
 
 int32_t PADGetNativeButtonPressed(const u32 port) {
@@ -1584,21 +1665,23 @@ PADSignedNativeAxis PADGetNativeAxisPulled(const u32 port) {
     return {-1, AXIS_SIGN_POSITIVE};
   }
 
+  PADSignedNativeAxis best{-1, AXIS_SIGN_POSITIVE};
+  int32_t bestMag = 16383;
   for (int32_t i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i) {
-    const auto axisVal = SDL_GetGamepadAxis(controller->m_controller, static_cast<SDL_GamepadAxis>(i));
-    if (axisVal >= 16384) {
-      return {i, AXIS_SIGN_POSITIVE};
-    }
-
-    if (axisVal <= -16384) {
-      // SDL3 triggers rest at -32768, so skip their negative direction.
+    const int32_t axisVal = SDL_GetGamepadAxis(controller->m_controller, static_cast<SDL_GamepadAxis>(i));
+    if (axisVal > bestMag) {
+      bestMag = axisVal;
+      best = {i, AXIS_SIGN_POSITIVE};
+    } else if (-axisVal > bestMag) {
+      // SDL3 triggers rest at -32768 or 0, so skip their negative direction.
       if (i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
         continue;
       }
-      return {i, AXIS_SIGN_NEGATIVE};
+      bestMag = -axisVal;
+      best = {i, AXIS_SIGN_NEGATIVE};
     }
   }
-  return {-1, AXIS_SIGN_POSITIVE};
+  return best;
 }
 
 void PADRestoreDefaultMapping(const u32 port) {
@@ -1608,6 +1691,7 @@ void PADRestoreDefaultMapping(const u32 port) {
   }
   __PADSetDefaultMapping(controller);
   controller->m_axisMapping = g_defaultAxes;
+  controller->m_deadZones = aurora::input::default_dead_zones();
 }
 
 void PADBlockInput(const bool block) {
