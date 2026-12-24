@@ -236,8 +236,10 @@ inline Region spriteRegion(const core::DrawPlan& p, std::size_t at, unsigned sca
 // the outer edges of all pixels it fills on the console: every edge stays or
 // moves outwards, by half a pixel at most. Vertices, depth and shader stay as
 // they are, so the rectangle must have one depth: a tilted one is a mesh's, and
-// its next pass compares depths at the same positions. False if no edge moves
-// or the draw is not such a rectangle.
+// its next pass compares depths at the same positions. A blended rectangle
+// counts only when it fills the whole scissor area, as a fade does: beside a
+// neighbour the wider edge would blend twice. False if no edge moves or the
+// draw is not such a rectangle.
 inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
   const auto& k=p.pipeline;
   const auto& sh=k.shader;
@@ -246,7 +248,7 @@ inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
     return false;
   const bool replaces=!k.blend_enable ||
       (!k.blend_subtract && k.src_factor==1u && k.dst_factor==0u); // GX_BL_ONE, GX_BL_ZERO
-  if (!replaces || k.logic_op_enable) return false;
+  if (k.logic_op_enable || (!replaces && p.scissor_valid && p.scissor_rect_count!=1)) return false;
   const auto& c=p.constants;
   const auto& m=c.projection;
   if (m[3][0]!=0 || m[3][1]!=0 || m[3][2]!=0 || m[3][3]!=1) return false; // orthographic: w is 1
@@ -296,11 +298,15 @@ inline bool whole_pixel_fill(const core::DrawPlan& p, float rows[2][4]) {
   }
   if ((missing[0]^missing[1])!=3u) return false;
 
+  const auto& s=p.scissor_rects[0];
+  const int area[2][2]={{p.scissor_valid ? s.x0 : 0, p.scissor_valid ? s.x1 : 640},
+                        {p.scissor_valid ? s.y0 : 0, p.scissor_valid ? s.y1 : 528}};
   bool moved=false;
   for (unsigned a=0;a<2;++a) {
     // The first pixel it fills on the console, and the one after the last.
     const double first=std::ceil(lo[a]-.5), end=std::ceil(hi[a]-.5);
     if (!(end>first)) return false; // the console shows nothing of it
+    if (!replaces && (first>area[a][0] || end<area[a][1])) return false;
     const double x0=std::min(lo[a],first), x1=std::max(hi[a],end);
     moved|=lo[a]-x0>1.0/256 || x1-hi[a]>1.0/256;
     // x -> x0 + (x - lo) * scale in pixels, as a change of the projection row

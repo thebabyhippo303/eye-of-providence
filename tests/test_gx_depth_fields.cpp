@@ -608,6 +608,35 @@ static int wipes(EopContext *ctx, unsigned scale) {
   return unfilled || spilled;
 }
 
+// A fade darkens the whole picture, also when it is moved by half a pixel: no row or column may stay as it was.
+static int fade(EopContext *ctx, unsigned scale) {
+  GcFifo fifo;
+  fifo.setup(kHeight, 582.f);
+  fifo.xf(0x1012, 1);
+  fifo.be32(1);
+  fifo.set_untextured();
+  fifo.quad_ndc(-1.1f, -1.1f, 1.1f, 1.1f, 0xffffffff);
+  fifo.bp(0x41, 0x18u | 1u | 5u << 5 | 4u << 8); // source alpha, one minus source alpha
+  fifo.quad_ndc(nx(.5f), ny(480.5f), nx(640.5f), ny(.5f), 0x00000080);
+  fifo.bp(0x41, 0x18);
+  fifo.display_copy(kHeight);
+  const auto packet = fifo.seal();
+  std::vector<unsigned char> picture(size_t(kWidth) * kHeight * scale * scale * 4);
+  unsigned w = 0, h = 0;
+  if (!eop_submit(ctx, packet.data(), packet.size()) ||
+      !eop_read_rgba8(ctx, picture.data(), picture.size(), &w, &h) || w != kWidth * scale ||
+      h != kHeight * scale) {
+    std::fprintf(stderr, "Fade failed. %s\n", eop_last_error());
+    return 1;
+  }
+  const unsigned want = picture[(size_t(h / 2) * w + w / 2) * 4];
+  size_t left = 0;
+  for (size_t i = 0; i < size_t(w) * h; ++i)
+    left += picture[i * 4] != want;
+  std::printf("Fade %ux to %u, %zu pixels not faded\n", scale, want, left);
+  return left != 0 || want < 120 || want > 135;
+}
+
 int main() {
   int failed = 0;
   for (unsigned scale : {1u, 2u, 3u, 5u, 8u}) {
@@ -617,6 +646,7 @@ int main() {
       return 1;
     }
     failed += wipes(ctx, scale);
+    failed += fade(ctx, scale);
     eop_close(ctx);
   }
   for (unsigned scale : {1u, 2u, 3u}) {

@@ -410,6 +410,23 @@ void wipes_fill_whole_pixels() {
   });
   refused("two triangles on one side must keep their edges", [](auto& p) { p.indices = {0, 1, 2, 0, 1, 2}; });
   refused("a triangle must keep its edges", [](auto& p) { p.indices = {0, 1, 2}; });
+  // A fade: blended, over the whole scissor area or beyond it. One pixel less and it could have a neighbour.
+  const auto fade = [](float x0, float y0, float x1, float y1) {
+    auto plan = flat_rectangle(x0, y0, x1, y1);
+    plan.pipeline.blend_enable = 1;
+    plan.pipeline.src_factor = 4;
+    plan.pipeline.dst_factor = 5;
+    plan.scissor_valid = true;
+    plan.scissor_rect_count = 1;
+    plan.scissor_rects[0].x1 = 640;
+    plan.scissor_rects[0].y1 = 480;
+    return plan;
+  };
+  check(core::pixels::whole_pixel_fill(fade(.5f, .5f, 640.5f, 480.5f), rows), "a fade must reach the edges of the picture");
+  check(!core::pixels::whole_pixel_fill(fade(.5f, .5f, 639.4f, 480.5f), rows),
+        "a blended rectangle that leaves a column free must keep its edges");
+  check(!core::pixels::whole_pixel_fill(fade(.5f, 16.5f, 640.5f, 480.5f), rows),
+        "a blended rectangle below another one must keep its edges");
   // Nothing to do on whole pixels without the correction, and nothing for a line the console does not show.
   auto exact = flat_rectangle(8.f, 8.f, 72.f, 72.f);
   exact.pipeline.shader.dualtex_enabled = 0;
