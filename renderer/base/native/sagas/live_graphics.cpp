@@ -636,7 +636,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  bool swap_held=false,swap_combo=false;
  void handle_pad_button(const SDL_GamepadButtonEvent& e){
   const bool down=e.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN;const auto b=SDL_GamepadButton(e.button);
-  if(menu.open&&down&&menu.on_pad_button(b))return;
+  if(menu.open&&menu.pad_nav_locked()){if(down)menu.on_pad_button(b);return;}
   const auto menu_button=menu.pad_hotkey("padkey:menu"),swap_button=menu.pad_hotkey("padkey:classic");
   const auto now=std::chrono::steady_clock::now();
   if(b==SDL_GAMEPAD_BUTTON_BACK)chord_back=down;if(b==SDL_GAMEPAD_BUTTON_START)chord_start=down;
@@ -679,7 +679,28 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
  // 1.9 INPUT: Guide tap = menu, Guide held half a second = Classic/Remastered (a button no game uses). The Back+Start menu chord for controllers without Guide is instant on GameCube (no game Select to disturb);
  // on GBA, PSP and PS2 it needs a one-second hold and neither button is eaten: both keep reaching the game until the menu opens.
  bool chord_back=false,chord_start=false,chord_on=false,chord_fired=false,menu_down=false,menu_hold_done=false;std::chrono::steady_clock::time_point chord_t{},menu_down_t{};
+ bool trig_menu_prev=false,trig_classic_prev=false;
  void pad_hold_tick(){const auto now=std::chrono::steady_clock::now();
+  const auto ax_menu=menu.pad_hotkey_axis("padkey:menu");
+  const auto ax_classic=menu.pad_hotkey_axis("padkey:classic");
+  const auto ax_ff=menu.pad_hotkey_axis("padkey:fast_forward");
+  auto trig_down=[](SDL_GamepadAxis ax)->bool{
+   if(ax==SDL_GAMEPAD_AXIS_INVALID)return false;
+   for(u32 pt=0;pt<4;pt++)if(PADGetIndexForPort(pt)>=0&&PADGetNativeAxisValue(pt,int(ax))>=16384)return true;
+   return false;
+  };
+  const bool tm=trig_down(ax_menu),tc=trig_down(ax_classic),tf=trig_down(ax_ff);
+  if(menu.open&&menu.pad_nav_locked()){chord_on=false;menu_down=false;trig_menu_prev=tm;trig_classic_prev=tc;ff_input_tick();return;}
+  if(ax_menu!=SDL_GAMEPAD_AXIS_INVALID&&tm!=trig_menu_prev){
+   trig_menu_prev=tm;
+   if(tm){menu_down=true;menu_hold_done=false;menu_down_t=now;}
+   else{if(menu_down&&!menu_hold_done){menu.toggle();update_pause();}menu_down=false;}
+  }else if(ax_menu==SDL_GAMEPAD_AXIS_INVALID){trig_menu_prev=false;}
+  if(ax_classic!=SDL_GAMEPAD_AXIS_INVALID&&tc!=trig_classic_prev){
+   trig_classic_prev=tc;
+   if(!tc&&!menu.open)menu.toggle_classic();
+  }else if(ax_classic==SDL_GAMEPAD_AXIS_INVALID){trig_classic_prev=false;}
+  if(ax_ff!=SDL_GAMEPAD_AXIS_INVALID){ff_pad_in=tf;}
   if(chord_on&&!chord_fired&&menu.settings.get("pad_combo_menu",1)&&std::chrono::duration<double>(now-chord_t).count()>=(s::input::has_select(menu.input_system())?1.0:0.0)){chord_fired=true;swap_combo=true;menu.toggle();update_pause();}
   if(menu_down&&!menu_hold_done&&std::chrono::duration<double>(now-menu_down_t).count()>=.5){menu_hold_done=true;if(!menu.open)menu.toggle_classic();}
   ff_input_tick();   // 2.2 MENU: pad + touch fast-forward, every poll (4 ms)

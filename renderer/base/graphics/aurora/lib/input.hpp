@@ -40,6 +40,9 @@ struct GameController {
   uint16_t m_rumbleIntensityHigh = 32767;
   bool m_forceDeviceRumble = false;
   bool m_mappingLoaded = false;
+  bool m_trigInitDone[2] = {false, false};
+  bool m_trigSettled[2] = {false, false};
+  int32_t m_trigInitVal[2] = {0, 0};
   constexpr bool operator==(const GameController& other) const {
     return m_controller == other.m_controller && m_index == other.m_index;
   }

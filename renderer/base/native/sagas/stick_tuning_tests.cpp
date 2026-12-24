@@ -1,6 +1,8 @@
 // Copyright (c) 2026 The Nimbus Project.
 // SPDX-License-Identifier: GPL-3.0-only
 #include "stick_tuning.hpp"
+using BOOL = int;
+#include "aurora/compat/controller.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -115,6 +117,20 @@ int main() {
     assert(base == 0);
   }
 
+  // 7. Axis-as-button encoding round-trip (LT/RT/sticks bound to digital buttons).
+  {
+    const u32 lt = PADEncodeAxisAsButton(4, AXIS_SIGN_POSITIVE);
+    const u32 rt = PADEncodeAxisAsButton(5, AXIS_SIGN_POSITIVE);
+    const u32 lsNeg = PADEncodeAxisAsButton(1, AXIS_SIGN_NEGATIVE);
+    assert(PADNativeButtonIsAxis(lt) && PADNativeButtonIsAxis(rt) && PADNativeButtonIsAxis(lsNeg));
+    assert(!PADNativeButtonIsAxis(0) && !PADNativeButtonIsAxis(PAD_NATIVE_BUTTON_INVALID));
+    const auto dlt = PADDecodeAxisFromButton(lt);
+    const auto drt = PADDecodeAxisFromButton(rt);
+    const auto dls = PADDecodeAxisFromButton(lsNeg);
+    assert(dlt.nativeAxis == 4 && dlt.sign == AXIS_SIGN_POSITIVE);
+    assert(drt.nativeAxis == 5 && drt.sign == AXIS_SIGN_POSITIVE);
+    assert(dls.nativeAxis == 1 && dls.sign == AXIS_SIGN_NEGATIVE);
+  }
   std::printf("stick_tuning_tests: PASS\n");
   return 0;
 }

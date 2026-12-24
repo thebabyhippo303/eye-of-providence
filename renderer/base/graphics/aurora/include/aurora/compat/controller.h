@@ -90,6 +90,11 @@ extern "C" {
 #endif
 
 #define PAD_NATIVE_BUTTON_INVALID 0xFFFFFFFF
+// Encoded signed axis inside PADButtonMapping::nativeButton (normal SDL buttons are 0..0xFFFF).
+// Preserves sizeof(PADButtonMapping) and .controller binary layout.
+#define PAD_NATIVE_BUTTON_AXIS_FLAG 0x40000000u
+#define PAD_NATIVE_BUTTON_AXIS_NEG  0x20000000u
+#define PAD_NATIVE_BUTTON_AXIS_MASK 0x0000FFFFu
 
 typedef struct PADStatus {
   u16 button;
@@ -118,6 +123,20 @@ typedef struct PADSignedNativeAxis {
 } PADSignedNativeAxis;
 
 struct SDL_Gamepad;
+
+static inline u32 PADEncodeAxisAsButton(int32_t nativeAxis, PADAxisSign sign) {
+  return PAD_NATIVE_BUTTON_AXIS_FLAG | (sign < 0 ? PAD_NATIVE_BUTTON_AXIS_NEG : 0u) |
+         ((u32)nativeAxis & PAD_NATIVE_BUTTON_AXIS_MASK);
+}
+static inline bool PADNativeButtonIsAxis(u32 nativeButton) {
+  return nativeButton != PAD_NATIVE_BUTTON_INVALID && (nativeButton & PAD_NATIVE_BUTTON_AXIS_FLAG) != 0u;
+}
+static inline PADSignedNativeAxis PADDecodeAxisFromButton(u32 nativeButton) {
+  PADSignedNativeAxis ax;
+  ax.nativeAxis = (int32_t)(nativeButton & PAD_NATIVE_BUTTON_AXIS_MASK);
+  ax.sign = (nativeButton & PAD_NATIVE_BUTTON_AXIS_NEG) ? AXIS_SIGN_NEGATIVE : AXIS_SIGN_POSITIVE;
+  return ax;
+}
 
 BOOL PADInit();
 u32 PADRead(PADStatus* status);
@@ -217,6 +236,7 @@ BOOL PADIsGCAdapter(u32 port);
  * Returns the SDL gamepad for the index into the controller map.
  */
 struct SDL_Gamepad* PADGetSDLGamepadForIndex(u32 index);
+s32 PADGetNativeAxisValue(u32 port, s32 nativeAxis);
 /* Returns the first native button which is currently pressed */
 s32 PADGetNativeButtonPressed(u32 port);
 /* Returns the first native axis which is currently pulled halfway or more */

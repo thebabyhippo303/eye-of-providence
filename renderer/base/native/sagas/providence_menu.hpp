@@ -218,7 +218,7 @@ inline void draw_menu(SettingsMenu& m, const HudMetrics& hm, bool just_opened) {
     for (int i = 0; i < kPageCount; i++) if (m.page_listed(kPages[i].old)) vis[nvis++] = i;
     int cur = 0; { bool found = false; for (int j = 0; j < nvis; j++) if (kPages[vis[j]].old == m.page) { cur = j; found = true; } if (!found) m.page = kPages[vis[0]].old; }
     const bool popup_now = any_popup();
-    if (!popup_now && !ms.popup_prev && m.binding.empty()) {
+    if (!popup_now && !ms.popup_prev && !m.pad_nav_locked()) {
       int step = 0; const bool typing = io.WantTextInput;   // "[" and "]" turn the pages on a keyboard
       if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || (!typing && ImGui::IsKeyPressed(ImGuiKey_LeftBracket, false))) step = -1;
       if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || (!typing && ImGui::IsKeyPressed(ImGuiKey_RightBracket, false))) step = 1;
@@ -242,6 +242,7 @@ inline void draw_menu(SettingsMenu& m, const HudMetrics& hm, bool just_opened) {
       const ImVec2 pos=ImGui::GetCursorScreenPos();
       const ImVec2 end{pos.x+width,pos.y+l.tab};
       if (ImGui::InvisibleButton("##pg",{width,l.tab},ImGuiButtonFlags_EnableNav)) {
+        if (m.page != kPages[i].old && !m.binding.empty()) { m.show_toast("Binding cancelled"); m.finish_pad_bind(); }
         m.page=kPages[i].old; cur=j;
       }
       const bool selected=j==cur;
@@ -297,7 +298,7 @@ inline void draw_menu(SettingsMenu& m, const HudMetrics& hm, bool just_opened) {
     draw_quit(m, D);
     draw_leave(m, D);   // 2.2 MENU: the Back question (Android; nothing opens it elsewhere)
     // B / Backspace: from the page back to the rail, from the rail back to the game (a list or the question closes first: ImGui does that)
-    if (!popup_now && !ms.popup_prev && m.binding.empty() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) && !ImGui::IsAnyItemActive()) {
+    if (!popup_now && !ms.popup_prev && !m.pad_nav_locked() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Backspace, false))) && !ImGui::IsAnyItemActive()) {
       const ImGuiWindow* nw = g.NavWindow; const bool in_page = nw && std::strstr(nw->Name, "##page") != nullptr;
       if (in_page) ms.focus_rail = true; else m.toggle();
     }

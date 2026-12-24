@@ -136,14 +136,50 @@ struct SettingsMenu {
  int force_tab=-1;
  void toggle_nav(bool on){ImGuiIO& io=ImGui::GetIO();if(on){io.ConfigFlags|=ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard;focus_menu=true;}
   else io.ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);}
- void toggle(){open=!open;if(!open)binding.clear();if(controls)controls->paused=open&&settings.get("pause_in_menu",1)&&!netplay.active();   // netplay: the menu never pauses (live_graphics update_pause)
+ bool bind_release_wait=false;int bind_nav_grace_frames=0;bool bind_was_locked=false;int bind_key_scancode=0;int bind_release_port=0;int bind_prev_page=-1;std::chrono::steady_clock::time_point bind_release_start{};
+ bool pad_nav_locked()const{return !binding.empty()||bind_release_wait||bind_nav_grace_frames>0;}
+ bool all_pad_controls_at_rest()const{
+  // Safety net: never lock menu navigation for more than 3 seconds regardless of worn sticks/pedals.
+  if(std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_release_start).count()>=3.0)return true;
+  if(bind_key_scancode>0){
+   int nk=0;const bool* kb=SDL_GetKeyboardState(&nk);
+   if(kb&&bind_key_scancode<nk&&kb[bind_key_scancode])return false;
+  }
+  const u32 port=(PADGetIndexForPort(bind_release_port)>=0)?u32(bind_release_port):0u;
+  const s32 idx=PADGetIndexForPort(port);
+  if(idx>=0){
+   if(SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx))){
+    for(int b=0;b<SDL_GAMEPAD_BUTTON_COUNT;b++){if(SDL_GetGamepadButton(g,SDL_GamepadButton(b)))return false;}
+    for(int a=0;a<SDL_GAMEPAD_AXIS_COUNT;a++){
+     const bool trig=(a==SDL_GAMEPAD_AXIS_LEFT_TRIGGER||a==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+     const int v=PADGetNativeAxisValue(port,a);
+     const bool past=trig?(v>=8000):(std::abs(v)>=12000);
+     if(past&&std::abs(v-bind_axis_base[a])>=8000)return false;
+    }
+   }
+  }
+  return true;
+ }
+ void finish_key_bind(int sc){bind_key_scancode=sc;finish_pad_bind();}
+ void finish_pad_bind(){binding.clear();bind_release_wait=true;bind_nav_grace_frames=2;bind_deferred_btns=0;bind_release_port=ctl_port;bind_release_start=std::chrono::steady_clock::now();}
+ void toggle(){open=!open;if(!open){binding.clear();bind_release_wait=false;bind_nav_grace_frames=0;bind_was_locked=false;bind_deferred_btns=0;bind_key_scancode=0;bind_prev_page=-1;}if(controls)controls->paused=open&&settings.get("pause_in_menu",1)&&!netplay.active();   // netplay: the menu never pauses (live_graphics update_pause)
   // Controller navigation only while the menu is up (the game owns the pad otherwise).
   toggle_nav(open);esc_close=false;}
  // Once a frame (live_graphics.cpp overlay): the toast, then the menu when it is open (providence_menu.hpp).
  void draw(const HudMetrics& m){
-  if(open){ImGuiIO& io=ImGui::GetIO();
-   if(!binding.empty())io.ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);
-   else io.ConfigFlags|=ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard;}
+  if(open){
+   if(!binding.empty()){
+    if(bind_prev_page>=0&&page!=bind_prev_page){show_toast("Binding cancelled");finish_pad_bind();}
+    else if(std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_start).count()>=8.0){show_toast("Binding cancelled");finish_pad_bind();}
+   }
+   bind_prev_page=page;
+   if(bind_release_wait&&all_pad_controls_at_rest()){bind_release_wait=false;bind_key_scancode=0;}
+   if(!bind_release_wait&&binding.empty()&&bind_nav_grace_frames>0)bind_nav_grace_frames--;
+   ImGuiIO& io=ImGui::GetIO();
+   const bool locked=pad_nav_locked();
+   if(locked){io.ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);bind_was_locked=true;}
+   else{io.ConfigFlags|=ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard;
+    if(bind_was_locked){bind_was_locked=false;ImGui::SetNavCursorVisible(true);}}}
   providence_menu_frame(*this,m);}
  bool focus_menu=false,was_open=false,esc_close=false;   // was_open: the menu's state last frame; esc_close: Esc asked a list or the quit question to close (on_key)
  void set_scale(unsigned k){k=std::clamp(k,1u,6u);look=Look::Settings;apply_scale(k);settings.set("scale",int(k));apply_textures();}
@@ -874,6 +910,7 @@ struct SettingsMenu {
  int ctl_port=0;std::string binding;bool binding_axis=false;PADButton bind_button=0;PADAxis bind_axis=0;std::chrono::steady_clock::time_point bind_start;
  std::array<int,SDL_GAMEPAD_AXIS_COUNT> bind_axis_base{};
  std::uint64_t bind_buttons_held=0;
+ std::uint64_t bind_deferred_btns=0;
  LivePadPreview live_pad_preview[4]{};
  std::string port_key(unsigned port,const char* suffix)const{return "pad"+std::to_string(port+1)+":"+suffix;}
  StickTuning stick_tuning_for(unsigned port,bool touch_cstick=false)const{
@@ -883,17 +920,19 @@ struct SettingsMenu {
   t.inv_rx=settings.get(port_key(port,"inv_rx"),0)!=0;
   t.inv_ry=settings.get(port_key(port,"inv_ry"),0)!=0;
   t.swap_sticks=settings.get(port_key(port,"swap_sticks"),0)!=0;
-  t.right_sens=touch_cstick?std::clamp(settings.get("android_touch_cstick_sens",3),1,10)
+  t.right_sens=touch_cstick?std::clamp(settings.get("android_touch_cstick_sens",2),1,10)
                            :std::clamp(settings.get(port_key(port,"rs_sens"),3),1,10);
   return t;
  }
  void capture_bind_baseline(){
+  ImGui::GetIO().ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);
   bind_axis_base.fill(0);
   bind_buttons_held=0;
+  bind_deferred_btns=0;
   const s32 idx=PADGetIndexForPort(ctl_port);
   if(idx<0)return;
   if(SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx))){
-   for(int i=0;i<SDL_GAMEPAD_AXIS_COUNT;i++)bind_axis_base[i]=SDL_GetGamepadAxis(g,SDL_GamepadAxis(i));
+   for(int i=0;i<SDL_GAMEPAD_AXIS_COUNT;i++)bind_axis_base[i]=PADGetNativeAxisValue(ctl_port,i);
    const int nb=std::min<int>(SDL_GAMEPAD_BUTTON_COUNT,64);
    for(int b=0;b<nb;b++)if(SDL_GetGamepadButton(g,SDL_GamepadButton(b)))bind_buttons_held|=(1ull<<b);
   }
@@ -907,8 +946,14 @@ struct SettingsMenu {
   for(int b=0;b<nb;b++){
    const bool down=SDL_GetGamepadButton(g,SDL_GamepadButton(b));
    const std::uint64_t bit=1ull<<b;
-   if(!down){bind_buttons_held&=~bit;}
-   else if((bind_buttons_held&bit)==0){return b;}
+   const bool is_chord_btn=(b==SDL_GAMEPAD_BUTTON_BACK||b==SDL_GAMEPAD_BUTTON_START);
+   if(!down){
+    bind_buttons_held&=~bit;
+    if(is_chord_btn&&(bind_deferred_btns&bit)!=0){bind_deferred_btns&=~bit;return b;}
+   }else if((bind_buttons_held&bit)==0){
+    if(is_chord_btn){bind_deferred_btns|=bit;}
+    else{return b;}
+   }
   }
   return -1;
  }
@@ -920,7 +965,7 @@ struct SettingsMenu {
   PADSignedNativeAxis best{-1,AXIS_SIGN_POSITIVE};
   int bestScore=0;
   for(int i=0;i<SDL_GAMEPAD_AXIS_COUNT;i++){
-   const int cur=SDL_GetGamepadAxis(g,SDL_GamepadAxis(i));
+   const int cur=PADGetNativeAxisValue(ctl_port,i);
    const bool trig=(i==SDL_GAMEPAD_AXIS_LEFT_TRIGGER||i==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
    aurora::pad::update_bind_axis_baseline(bind_axis_base[i],cur,trig);
    const int delta=cur-bind_axis_base[i];
@@ -939,29 +984,31 @@ struct SettingsMenu {
   const auto& lp=live_pad_preview[port<4?port:0];
   ImDrawList* dl=ImGui::GetWindowDrawList();
   const float colw=nui::S().colw>0.f?nui::S().colw:ImGui::GetContentRegionAvail().x;
-  const float h=98.f,r=34.f;
+  const float h=nui::U(58.f),r=nui::U(21.f),pad=nui::U(12.f),gap=nui::U(10.f);
   ImGui::SetCursorPosX(nui::S().colx);
   ImGui::Dummy(ImVec2(colw,h));
   const ImVec2 p0=ImGui::GetItemRectMin(),p1=ImGui::GetItemRectMax();
   const float avail=p1.x-p0.x;
-  dl->AddRectFilled(p0,p1,IM_COL32(18,22,34,190),10.f);
-  dl->AddRect(p0,p1,IM_COL32(95,112,150,90),10.f);
-  auto draw_pad=[&](float cx,float cy,int vx,int vy,const char* title){
+  dl->AddRectFilled(p0,p1,IM_COL32(18,22,34,190),nui::U(7.f));
+  dl->AddRect(p0,p1,IM_COL32(95,112,150,90),nui::U(7.f));
+  auto draw_pad=[&](float cx,float cy,int vx,int vy,const char* title,float textY){
    dl->AddCircleFilled(ImVec2(cx,cy),r,IM_COL32(10,13,22,220),32);
-   dl->AddCircle(ImVec2(cx,cy),r,IM_COL32(115,138,180,140),32,1.5f);
+   dl->AddCircle(ImVec2(cx,cy),r,IM_COL32(115,138,180,140),32,std::max(1.f,nui::U(1.1f)));
    dl->AddLine(ImVec2(cx-r,cy),ImVec2(cx+r,cy),IM_COL32(90,105,135,70),1.f);
    dl->AddLine(ImVec2(cx,cy-r),ImVec2(cx,cy+r),IM_COL32(90,105,135,70),1.f);
-   const float px=cx+(vx/127.f)*(r-4.f),py=cy-(vy/127.f)*(r-4.f);
-   dl->AddLine(ImVec2(cx,cy),ImVec2(px,py),IM_COL32(120,210,255,180),2.f);
-   dl->AddCircleFilled(ImVec2(px,py),5.f,IM_COL32(255,210,95,255),16);
+   const float reach=std::max(2.f,r-nui::U(3.f));
+   const float px=cx+(vx/127.f)*reach,py=cy-(vy/127.f)*reach;
+   dl->AddLine(ImVec2(cx,cy),ImVec2(px,py),IM_COL32(120,210,255,180),std::max(1.2f,nui::U(1.5f)));
+   dl->AddCircleFilled(ImVec2(px,py),std::max(2.5f,nui::U(3.2f)),IM_COL32(255,210,95,255),16);
    char buf[48];std::snprintf(buf,sizeof buf,"%s (%d, %d)",title,vx,vy);
-   dl->AddText(ImVec2(cx+r+12.f,cy-8.f),IM_COL32(226,232,244,240),buf);
+   nui::text(dl,nui::kReg,nui::kSub,cx+r+gap,textY,buf,IM_COL32(226,232,244,240));
   };
   const float midY=p0.y+h*0.5f;
-  draw_pad(p0.x+r+16.f,midY,int(lp.sx),int(lp.sy),"Left");
-  if(s!=input::System::GBA)draw_pad(p0.x+avail*0.50f+r,midY,int(lp.cx),int(lp.cy),s==input::System::GC?"C-stick":"Right");
+  const float lx=p0.x+pad+r;
+  draw_pad(lx,midY,int(lp.sx),int(lp.sy),"Left",midY-nui::U(9.f));
+  if(s!=input::System::GBA)draw_pad(p0.x+avail*0.52f+r,midY,int(lp.cx),int(lp.cy),s==input::System::GC?"C-stick":"Right",midY);
   char tbuf[64];std::snprintf(tbuf,sizeof tbuf,"L: %3u   R: %3u",unsigned(lp.tl),unsigned(lp.tr));
-  dl->AddText(ImVec2(p0.x+r+16.f+r+12.f,midY+12.f),IM_COL32(160,178,208,220),tbuf);
+  nui::text(dl,nui::kReg,nui::kSub,lx+r+gap,midY+nui::U(9.f),tbuf,IM_COL32(160,178,208,220));
  }
  static constexpr PADButton kButtons[]={PAD_BUTTON_A,PAD_BUTTON_B,PAD_BUTTON_X,PAD_BUTTON_Y,PAD_TRIGGER_Z,PAD_BUTTON_START,PAD_TRIGGER_L,PAD_TRIGGER_R,PAD_BUTTON_UP,PAD_BUTTON_DOWN,PAD_BUTTON_LEFT,PAD_BUTTON_RIGHT};
  static constexpr PADAxis kAxes[]={PAD_AXIS_LEFT_Y_POS,PAD_AXIS_LEFT_Y_NEG,PAD_AXIS_LEFT_X_NEG,PAD_AXIS_LEFT_X_POS,PAD_AXIS_RIGHT_Y_POS,PAD_AXIS_RIGHT_Y_NEG,PAD_AXIS_RIGHT_X_NEG,PAD_AXIS_RIGHT_X_POS,PAD_AXIS_TRIGGER_L,PAD_AXIS_TRIGGER_R};
@@ -973,27 +1020,83 @@ struct SettingsMenu {
    // Esc closes an open list or the quit question first (the menu frame closes it), then the menu (live_graphics.cpp handle_key)
    if(scancode==SDL_SCANCODE_ESCAPE&&open&&ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel)){esc_close=true;return true;}
    return false;}
-  if(scancode==SDL_SCANCODE_ESCAPE){binding.clear();return true;}
+  if(scancode==SDL_SCANCODE_ESCAPE){finish_key_bind(scancode);return true;}
   const std::string name=SDL_GetScancodeName(SDL_Scancode(scancode));
   if(binding.rfind("padkey:",0)==0)return true;  // waiting for a controller button
-  if(binding.rfind("hotkey:",0)==0){settings.set(binding,name);binding.clear();return true;}
-  if(input_key_binding()){settings.set(binding,name);input_rev++;binding.clear();return true;}
+  if(binding.rfind("hotkey:",0)==0){settings.set(binding,name);finish_key_bind(scancode);return true;}
+  if(input_key_binding()){settings.set(binding,name);input_rev++;finish_key_bind(scancode);return true;}
   if(input_pad_binding())return true;  // waiting for a controller button
   if(!binding_axis)PADSetKeyButtonBinding(ctl_port,{scancode,bind_button});else PADSetKeyAxisBinding(ctl_port,{scancode,bind_axis,100});
-  settings.set("pad"+std::to_string(ctl_port+1)+":"+binding,name);binding.clear();return true;
+  settings.set("pad"+std::to_string(ctl_port+1)+":"+binding,name);finish_key_bind(scancode);return true;
  }
  // Controller press-to-bind is polled each frame.
+ std::string find_swap_partner_for_button(u32 nextBtn,PADButton targetBtn)const{
+  u32 nb=0,na=0;const PADButtonMapping* bm=PADGetButtonMappings(ctl_port,&nb);const PADAxisMapping* am=PADGetAxisMappings(ctl_port,&na);
+  for(u32 i=0;i<nb;i++)if(bm[i].padButton!=targetBtn&&bm[i].nativeButton==nextBtn){
+   const char* d=input::pad_row_label(sys(),bm[i].padButton,button_label(bm[i].padButton));
+   return d?pad_display(bm[i].padButton,d):std::string(button_label(bm[i].padButton));}
+  const bool isAx=PADNativeButtonIsAxis(nextBtn);const PADSignedNativeAxis ax=isAx?PADDecodeAxisFromButton(nextBtn):PADSignedNativeAxis{-1,AXIS_SIGN_POSITIVE};
+  for(u32 i=0;i<na;i++){
+   if((targetBtn==PAD_TRIGGER_L&&am[i].padAxis==PAD_AXIS_TRIGGER_L)||(targetBtn==PAD_TRIGGER_R&&am[i].padAxis==PAD_AXIS_TRIGGER_R))continue;
+   const bool match=isAx?(am[i].nativeAxis.nativeAxis==ax.nativeAxis&&am[i].nativeAxis.sign==ax.sign):(am[i].nativeAxis.nativeAxis<0&&am[i].nativeButton==s32(nextBtn));
+   if(match)return axis_display(am[i].padAxis);}
+  return {};
+ }
+ std::string find_swap_partner_for_axis(PADSignedNativeAxis nextAx,s32 nextBtn,PADAxis targetAx)const{
+  u32 nb=0,na=0;const PADButtonMapping* bm=PADGetButtonMappings(ctl_port,&nb);const PADAxisMapping* am=PADGetAxisMappings(ctl_port,&na);
+  const bool isAx=nextAx.nativeAxis>=0;
+  for(u32 i=0;i<na;i++){
+   if(am[i].padAxis==targetAx)continue;
+   const bool match=isAx?(am[i].nativeAxis.nativeAxis==nextAx.nativeAxis&&am[i].nativeAxis.sign==nextAx.sign):(am[i].nativeAxis.nativeAxis<0&&am[i].nativeButton==nextBtn);
+   if(match)return axis_display(am[i].padAxis);}
+  const u32 asBtn=isAx?PADEncodeAxisAsButton(nextAx.nativeAxis,nextAx.sign):u32(nextBtn);
+  for(u32 i=0;i<nb;i++){
+   if((targetAx==PAD_AXIS_TRIGGER_L&&bm[i].padButton==PAD_TRIGGER_L)||(targetAx==PAD_AXIS_TRIGGER_R&&bm[i].padButton==PAD_TRIGGER_R))continue;
+   if(bm[i].nativeButton==asBtn){
+    const char* d=input::pad_row_label(sys(),bm[i].padButton,button_label(bm[i].padButton));
+    return d?pad_display(bm[i].padButton,d):std::string(button_label(bm[i].padButton));}}
+  return {};
+ }
  void poll_controller_binding(){
   if(input_pad_binding()){poll_source_axis();return;}
   if(binding.empty()||binding.rfind("hotkey:",0)==0||binding.rfind("padkey:",0)==0||input_key_binding()||PADGetIndexForPort(ctl_port)<0)return;
   if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(100))return;  // brief bounce guard; held-button latch prevents A-open capture
+  {const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_start).count();
+   if(elapsed>=8.0){show_toast("Binding cancelled");finish_pad_bind();return;}
+   const s32 idx=PADGetIndexForPort(ctl_port);
+   if(idx>=0){if(SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx))){
+    if(SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)&&SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START)){
+     show_toast("Binding cancelled");finish_pad_bind();return;}}}}
   if(!binding_axis){
    const s32 b=poll_pressed_button_after_release();
-   if(b>=0){PADSetButtonMapping(ctl_port,{u32(b),bind_button});PADSerializeMappings();show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b))));binding.clear();}
+   if(b>=0){
+    const std::string sw=find_swap_partner_for_button(u32(b),bind_button);
+    PADSetButtonMapping(ctl_port,{u32(b),bind_button});PADSerializeMappings();
+    show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b)))+(sw.empty()?"":" (swapped with "+sw+")"));
+    finish_pad_bind();return;}
+   const PADSignedNativeAxis ax=poll_pulled_axis_from_baseline();
+   if(ax.nativeAxis>=0){
+    const u32 enc=PADEncodeAxisAsButton(ax.nativeAxis,ax.sign);
+    const std::string sw=find_swap_partner_for_button(enc,bind_button);
+    PADSetButtonMapping(ctl_port,{enc,bind_button});PADSerializeMappings();
+    const char* an=PADGetNativeAxisName(ax);
+    show_toast("Bound "+binding_label+" to "+std::string(an?an:"axis")+(sw.empty()?"":" (swapped with "+sw+")"));
+    finish_pad_bind();}
   }else{
    const PADSignedNativeAxis ax=poll_pulled_axis_from_baseline();
-   if(ax.nativeAxis>=0){PADSetAxisMapping(ctl_port,{ax,-1,bind_axis});PADSerializeMappings();const char* an=PADGetNativeAxisName(ax);show_toast("Bound "+binding_label+" to "+std::string(an?an:"axis"));binding.clear();}
-   else{const s32 b=poll_pressed_button_after_release();if(b>=0){PADSetAxisMapping(ctl_port,{{-1,AXIS_SIGN_POSITIVE},b,bind_axis});PADSerializeMappings();show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b))));binding.clear();}}
+   if(ax.nativeAxis>=0){
+    const std::string sw=find_swap_partner_for_axis(ax,-1,bind_axis);
+    PADSetAxisMapping(ctl_port,{ax,-1,bind_axis});PADSerializeMappings();
+    const char* an=PADGetNativeAxisName(ax);
+    show_toast("Bound "+binding_label+" to "+std::string(an?an:"axis")+(sw.empty()?"":" (swapped with "+sw+")"));
+    finish_pad_bind();}
+   else{
+    const s32 b=poll_pressed_button_after_release();
+    if(b>=0){
+     const std::string sw=find_swap_partner_for_axis({-1,AXIS_SIGN_POSITIVE},b,bind_axis);
+     PADSetAxisMapping(ctl_port,{{-1,AXIS_SIGN_POSITIVE},b,bind_axis});PADSerializeMappings();
+     show_toast("Bound "+binding_label+" to "+std::string(pad_button_label(SDL_GamepadButton(b)))+(sw.empty()?"":" (swapped with "+sw+")"));
+     finish_pad_bind();}}
   }
  }
  // The ports a console has for the PAD rows (the GBA: two linked consoles in local play; the PS2: its two ports; the GameCube: four)
@@ -1040,23 +1143,24 @@ struct SettingsMenu {
    check(s==input::System::GC?"Invert C-stick Y":"Invert right stick Y",port_key(u32(ctl_port),"inv_ry"),0,nullptr,kIcPad);
    check(s==input::System::GC?"Swap left stick and C-stick":"Swap left and right sticks",port_key(u32(ctl_port),"swap_sticks"),0,nullptr,kIcPad);
   }
-  if(!binding.empty())note((keyboard?"Press a key for ":"Press a button or move a stick for ")+(binding_label.empty()?binding:binding_label)+cancel_hint(),kGold);
+  if(!binding.empty()){const int rem=std::max(1,int(std::ceil(8.0-std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_start).count())));note((keyboard?"Press a key for ":"Press a button, trigger or stick for ")+(binding_label.empty()?binding:binding_label)+(keyboard?std::string(cancel_hint()):(std::string(" (Back+Start")+(nui::S().touch?", tap again":" or Esc")+" cancels · "+std::to_string(rem)+"s)")),kGold);}
   head("BUTTONS");
   u32 nb=0,na=0,kb=0,ka=0;PADButtonMapping* bm=keyboard?nullptr:PADGetButtonMappings(ctl_port,&nb);PADAxisMapping* am=keyboard?nullptr:PADGetAxisMappings(ctl_port,&na);
   PADKeyButtonBinding* kbm=keyboard?PADGetKeyButtonBindings(0,&kb):nullptr;PADKeyAxisBinding* kam=keyboard?PADGetKeyAxisBindings(0,&ka):nullptr;
   auto row=[&](const char* name,const std::string& display,const std::string& bound,bool axis,PADButton b,PADAxis a){   // name = the saved key (GameCube names, so old bindings stay valid); display = this console's name for it
    const bool waiting=binding==name;const Pill p{waiting?"PRESS...":bound.c_str(),waiting};
-   if(pill_row(name,kNone,display.c_str(),nullptr,&p,1)==0){if(waiting&&clicked()){binding.clear();return;}binding=name;binding_label=display;binding_axis=axis;bind_button=b;bind_axis=a;bind_start=std::chrono::steady_clock::now();capture_bind_baseline();}};
+   if(pill_row(name,kNone,display.c_str(),nullptr,&p,1)==0){if(waiting&&clicked()){finish_pad_bind();return;}binding=name;binding_label=display;binding_axis=axis;bind_button=b;bind_axis=a;bind_start=std::chrono::steady_clock::now();capture_bind_baseline();}};
   for(PADButton b:kButtons){std::string bound="-";
+   bool emulated_trig=false;PADAxis emulated_axis=0;
    if(keyboard){for(u32 i=0;i<kb;i++)if(kbm[i].padButton==b&&kbm[i].scancode>=0)bound=SDL_GetScancodeName(SDL_Scancode(kbm[i].scancode));}
-   else{for(u32 i=0;i<nb;i++)if(bm[i].padButton==b&&bm[i].nativeButton>=0){const char* n=PADGetNativeButtonName(bm[i].nativeButton);bound=n?n:"?";}
+   else{for(u32 i=0;i<nb;i++)if(bm[i].padButton==b&&bm[i].nativeButton!=PAD_NATIVE_BUTTON_INVALID){bound=native_btn_display(bm[i].nativeButton);}
     if(bound=="-"&&s!=input::System::PS2&&(b==PAD_TRIGGER_L||b==PAD_TRIGGER_R))if(const PADDeadZones* dz=PADGetDeadZones(ctl_port);dz&&dz->emulateTriggers){
-     const PADAxis ta=b==PAD_TRIGGER_L?PAD_AXIS_TRIGGER_L:PAD_AXIS_TRIGGER_R;
-     for(u32 i=0;i<na;i++)if(am[i].padAxis==ta&&(am[i].nativeAxis.nativeAxis>=0||am[i].nativeButton>=0)){const char* n=am[i].nativeAxis.nativeAxis>=0?PADGetNativeAxisName(am[i].nativeAxis):PADGetNativeButtonName(u32(am[i].nativeButton));if(n)bound=n;}}}
-   {const char* display=input::pad_row_label(s,b,button_label(b));if(display)row(button_label(b),pad_display(b,display),bound,false,b,0);}}
+     emulated_trig=true;emulated_axis=(b==PAD_TRIGGER_L?PAD_AXIS_TRIGGER_L:PAD_AXIS_TRIGGER_R);
+     for(u32 i=0;i<na;i++)if(am[i].padAxis==emulated_axis&&(am[i].nativeAxis.nativeAxis>=0||am[i].nativeButton>=0)){bound=am[i].nativeAxis.nativeAxis>=0?(PADGetNativeAxisName(am[i].nativeAxis)?PADGetNativeAxisName(am[i].nativeAxis):"?"):native_btn_display(u32(am[i].nativeButton));}}}
+   {const char* display=input::pad_row_label(s,b,button_label(b));if(display)row(button_label(b),pad_display(b,display),bound,emulated_trig,emulated_trig?0:b,emulated_axis);}}
   for(PADAxis a:kAxes){std::string bound="-";
    if(keyboard){for(u32 i=0;i<ka;i++)if(kam[i].padAxis==a&&kam[i].scancode>=0)bound=SDL_GetScancodeName(SDL_Scancode(kam[i].scancode));}
-   else for(u32 i=0;i<na;i++)if(am[i].padAxis==a&&(am[i].nativeAxis.nativeAxis>=0||am[i].nativeButton>=0)){const char* n=am[i].nativeAxis.nativeAxis>=0?PADGetNativeAxisName(am[i].nativeAxis):PADGetNativeButtonName(u32(am[i].nativeButton));bound=n?n:"?";}
+   else for(u32 i=0;i<na;i++)if(am[i].padAxis==a&&(am[i].nativeAxis.nativeAxis>=0||am[i].nativeButton>=0)){bound=am[i].nativeAxis.nativeAxis>=0?(PADGetNativeAxisName(am[i].nativeAxis)?PADGetNativeAxisName(am[i].nativeAxis):"?"):native_btn_display(u32(am[i].nativeButton));}
    if(s==input::System::GBA&&(a==PAD_AXIS_RIGHT_X_POS||a==PAD_AXIS_RIGHT_X_NEG||a==PAD_AXIS_RIGHT_Y_POS||a==PAD_AXIS_RIGHT_Y_NEG))continue;   // the GBA has no second stick
    char label[64];std::snprintf(label,sizeof label,"%s %s",axis_label(a),PADGetAxisDirectionLabel(a)?PADGetAxisDirectionLabel(a):"");row(label,axis_display(a),bound,true,0,a);}
   extra_rows(keyboard);
@@ -1095,12 +1199,19 @@ struct SettingsMenu {
  // PSP maps every button, both stick presses and both triggers, psp_input.hpp kGamepadMap; PS2 games use R3 and L3 + R3), so the default is a
  // chord like the menu's Back + Start: Back + RB held = fast-forward while held (or toggle, the "Fast-forward key" row); both still reach the game.
  // "padkey:fast_forward" empty = that chord (1), "none" = off (0), an SDL button name = that one button (2).
- int ff_pad_mode()const{const std::string v=settings.get("padkey:fast_forward",std::string());if(v.empty())return 1;if(v=="none")return 0;return SDL_GetGamepadButtonFromString(v.c_str())==SDL_GAMEPAD_BUTTON_INVALID?1:2;}
+ static SDL_GamepadAxis trigger_from_string(const std::string& v){
+  if(v=="lefttrigger")return SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
+  if(v=="righttrigger")return SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+  return SDL_GAMEPAD_AXIS_INVALID;
+ }
+ SDL_GamepadAxis pad_hotkey_axis(const char* key)const{return trigger_from_string(settings.get(key,std::string()));}
+ int ff_pad_mode()const{const std::string v=settings.get("padkey:fast_forward",std::string());if(v.empty())return 1;if(v=="none")return 0;if(trigger_from_string(v)!=SDL_GAMEPAD_AXIS_INVALID)return 2;return SDL_GetGamepadButtonFromString(v.c_str())==SDL_GAMEPAD_BUTTON_INVALID?1:2;}
  SDL_GamepadButton ff_pad_button()const{return ff_pad_mode()==2?SDL_GetGamepadButtonFromString(settings.get("padkey:fast_forward",std::string()).c_str()):SDL_GAMEPAD_BUTTON_INVALID;}
  SDL_GamepadButton pad_hotkey(const char* key)const{for(const auto& h:kPadHotkeys)if(!std::strcmp(h.key,key)){const std::string v=settings.get(key,std::string());
    // 1.9 INPUT: on the consoles with a real Select button (GBA, PSP, PS2) Back belongs to the game: the swap defaults to the extra button (Share / Capture); GameCube keeps Back
    const SDL_GamepadButton def=!std::strcmp(key,"padkey:classic")&&input::has_select(input_system())?SDL_GAMEPAD_BUTTON_MISC1:h.def;
-   if(v=="none")return SDL_GAMEPAD_BUTTON_INVALID;if(v.empty())return def;const SDL_GamepadButton b=SDL_GetGamepadButtonFromString(v.c_str());return b==SDL_GAMEPAD_BUTTON_INVALID?def:b;}
+   if(v=="none"||trigger_from_string(v)!=SDL_GAMEPAD_AXIS_INVALID)return SDL_GAMEPAD_BUTTON_INVALID;
+   if(v.empty())return def;const SDL_GamepadButton b=SDL_GetGamepadButtonFromString(v.c_str());return b==SDL_GAMEPAD_BUTTON_INVALID?def:b;}
   return SDL_GAMEPAD_BUTTON_INVALID;}
  // A controller button as the launcher's hint bar names it (A B X Y by position, LB RB); the stored value stays SDL's own name or number.
  static const char* pad_button_label(SDL_GamepadButton b){switch(b){case SDL_GAMEPAD_BUTTON_GUIDE:return "Guide / Home";case SDL_GAMEPAD_BUTTON_BACK:return "Back / View / Select";
@@ -1109,19 +1220,49 @@ struct SettingsMenu {
   case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:return "LB";case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:return "RB";case SDL_GAMEPAD_BUTTON_LEFT_STICK:return "Left stick press";case SDL_GAMEPAD_BUTTON_RIGHT_STICK:return "Right stick press";
   case SDL_GAMEPAD_BUTTON_DPAD_UP:return "D-pad up";case SDL_GAMEPAD_BUTTON_DPAD_DOWN:return "D-pad down";case SDL_GAMEPAD_BUTTON_DPAD_LEFT:return "D-pad left";case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:return "D-pad right";
   default:{const char* n=SDL_GetGamepadStringForButton(b);return n?n:"?";}}}
- std::string pad_key_name(const char* key)const{if(!std::strcmp(key,"padkey:fast_forward")&&ff_pad_mode()==1)return "Back + RB";return pad_button_label(pad_hotkey(key));}
+ static std::string native_btn_display(u32 nb){
+  if(nb==PAD_NATIVE_BUTTON_INVALID)return "-";
+  if(PADNativeButtonIsAxis(nb)){const char* n=PADGetNativeButtonName(nb);return n?n:"?";}
+  return pad_button_label(SDL_GamepadButton(nb));
+ }
+ std::string pad_key_name(const char* key)const{if(!std::strcmp(key,"padkey:fast_forward")&&ff_pad_mode()==1)return "Back + RB";const auto ax=pad_hotkey_axis(key);if(ax==SDL_GAMEPAD_AXIS_LEFT_TRIGGER)return "Left Trigger";if(ax==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)return "Right Trigger";return pad_button_label(pad_hotkey(key));}
  // A controller button press while binding a controller hotkey; true when consumed.
+ void poll_padkey_binding(){
+  if(binding.rfind("padkey:",0)!=0)return;
+  const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_start).count();
+  if(elapsed<0.10)return;
+  if(elapsed>=8.0){show_toast("Binding cancelled");finish_pad_bind();return;}
+  // Use ctl_port if connected, else port 0.
+  const u32 port=(PADGetIndexForPort(ctl_port)>=0)?u32(ctl_port):0u;
+  const s32 idx=PADGetIndexForPort(port);
+  if(idx<0)return;
+  if(SDL_Gamepad* g=PADGetSDLGamepadForIndex(u32(idx))){
+   if(SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)&&SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START)){
+    show_toast("Binding cancelled");finish_pad_bind();return;}
+  }
+  const int saved_port=ctl_port;ctl_port=int(port);
+  const s32 b=poll_pressed_button_after_release();
+  if(b>=0){
+   const char* n=SDL_GetGamepadStringForButton(SDL_GamepadButton(b));
+   if(n){settings.set(binding,n);show_toast(std::string("Bound to ")+pad_button_label(SDL_GamepadButton(b)));}
+   ctl_port=saved_port;finish_pad_bind();return;}
+  const PADSignedNativeAxis ax=poll_pulled_axis_from_baseline();
+  ctl_port=saved_port;
+  if(ax.nativeAxis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER||ax.nativeAxis==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER){
+   const char* val=(ax.nativeAxis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER)?"lefttrigger":"righttrigger";
+   const char* lbl=(ax.nativeAxis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER)?"Left Trigger":"Right Trigger";
+   settings.set(binding,val);show_toast(std::string("Bound to ")+lbl);finish_pad_bind();}
+ }
  bool on_pad_button(SDL_GamepadButton b){
-  if(input_pad_binding()){if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(300))return true;settings.set(binding,int(b));input_rev++;show_toast(std::string("Bound to ")+pad_source_name(int(b)));binding.clear();return true;}
-  if(binding.rfind("padkey:",0)!=0)return false;
-  if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(300))return true;  // the press that clicked Bind
-  const char* n=SDL_GetGamepadStringForButton(b);if(n){settings.set(binding,n);show_toast(std::string("Bound to ")+pad_button_label(b));}binding.clear();return true;
+  if(input_pad_binding()){if(std::chrono::steady_clock::now()-bind_start<std::chrono::milliseconds(300))return true;settings.set(binding,int(b));input_rev++;show_toast(std::string("Bound to ")+pad_source_name(int(b)));finish_pad_bind();return true;}
+  if(binding.rfind("padkey:",0)==0)return true;  // handled via poll_padkey_binding() with Back+Start cancel, 8s timeout, and LT/RT support
+  return false;
  }
  // --- 1.9 INPUT: rebinding beyond the GameCube-shaped PAD rows. Saved per game in settings.ini (the "user" folder is per game on every platform) as plain keys, restored by erasing them. ---
  int input_rev=0;  // bumped on every rebind so the live input path re-reads the tables
  bool input_key_binding()const{return binding.rfind("pspmap:key:",0)==0||binding.rfind("extra:key:",0)==0;}
  bool input_pad_binding()const{return binding.rfind("pspmap:pad:",0)==0||binding.rfind("extra:pad:",0)==0;}
- void start_bind(std::string b){binding=std::move(b);bind_start=std::chrono::steady_clock::now();}
+ void start_bind(std::string b){binding=std::move(b);bind_start=std::chrono::steady_clock::now();ImGui::GetIO().ConfigFlags&=~(ImGuiConfigFlags_NavEnableGamepad|ImGuiConfigFlags_NavEnableKeyboard);}
  // 2.2: a binding pill clicked or tapped again stops the wait (a phone has no Esc key); a controller's A or a key on it still binds as before.
  static bool clicked(){return ImGui::IsMouseReleased(ImGuiMouseButton_Left);}
  static const char* cancel_hint(){return nui::S().touch?" (tap it again to cancel)":" (Esc cancels)";}
@@ -1133,7 +1274,7 @@ struct SettingsMenu {
   int n=0;SDL_JoystickID* ids=SDL_GetGamepads(&n);SDL_Gamepad* g=ids&&n>0?SDL_GetGamepadFromID(ids[0]):nullptr;if(ids)SDL_free(ids);if(!g)return;
   const int lt=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER),rt=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER),rx=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX),ry=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY);
   int src=-1;if(lt>16000)src=input::kPadLT;else if(rt>16000)src=input::kPadRT;else if(rx<-24000)src=input::kPadRSLeft;else if(rx>24000)src=input::kPadRSRight;else if(ry>24000)src=input::kPadRSDown;else if(ry<-24000)src=input::kPadRSUp;
-  if(src>=0){settings.set(binding,src);input_rev++;show_toast(std::string("Bound to ")+pad_source_name(src));binding.clear();}}
+  if(src>=0){settings.set(binding,src);input_rev++;show_toast(std::string("Bound to ")+pad_source_name(src));finish_pad_bind();}}
  void erase_input_keys(const char* prefix){const std::string pre(prefix);for(auto it=settings.values.begin();it!=settings.values.end();)if(it->first.rfind(pre,0)==0)it=settings.values.erase(it);else ++it;settings.save();input_rev++;}
  void binding_hint(){if(input_key_binding())nui::note(std::string("Press a key")+cancel_hint(),nui::kGold);else if(input_pad_binding())nui::note(std::string("Press a controller button, trigger or right-stick direction")+cancel_hint(),nui::kGold);}
  // The PSP rebinding table: every game button and macro, keyboard and controller. Defaults = the documented CONTROLS.md layout.
@@ -1220,7 +1361,7 @@ struct SettingsMenu {
   check("Hide them when a controller is connected","android_touch_hide_gamepad",1,nullptr,kIcPad);
   slider("Opacity","android_touch_opacity",30,90,65,"%d%%","How solid the buttons are drawn",kIcEye,5);
   check("Floating stick and D-pad","android_touch_float",0,"They centre where your thumb lands; off: fixed where they are drawn",kIcHand);
-  if(s!=input::System::GBA)slider(s==input::System::GC?"Touch C-stick sensitivity":"Touch right stick sensitivity","android_touch_cstick_sens",1,10,3,"%d / 10","Separate from physical controller sensitivity (default 3 for smoother touch camera)",kIcTouch);
+  if(s!=input::System::GBA)slider(s==input::System::GC?"Touch C-stick sensitivity":"Touch right stick sensitivity","android_touch_cstick_sens",1,10,2,"%d / 10","Separate from physical controller (2 is gentle default; 3 is stock 1:1)",kIcTouch);
   if(s==input::System::GBA)check("Analog stick","android_touch_gba_stick",0,"A stick that moves the D-pad; both work together",kIcPad);
   // TOUCH17: face buttons (X / Triangle / Square / Circle): one diamond on a grid with a spacing slider, or separate; the same settings the editor
   // shows. PSP and PS2 fighters share these controls except where a custom
@@ -1270,15 +1411,16 @@ struct SettingsMenu {
   for(const auto& h:kHotkeys){if(!hotkey_shown(h.key))continue;
    const bool w=binding==h.key;const std::string v=hotkey_name(h.key,h.def);const Pill p{w?"PRESS A KEY":v.c_str(),w};
    const char* sub=!std::strcmp(h.key,"hotkey:menu")?"Escape also opens and closes it":!std::strcmp(h.key,"hotkey:fast_forward")?(settings.get("fast_forward_toggle",0)?"Press to switch it on or off":"Runs fast while held"):nullptr;
-   if(pill_row(h.key,kIcKeys,h.label,sub,&p,1)==0){if(w&&clicked())binding.clear();else{binding=h.key;bind_start=std::chrono::steady_clock::now();}}}
+   if(pill_row(h.key,kIcKeys,h.label,sub,&p,1)==0){if(w&&clicked())finish_pad_bind();else{start_bind(h.key);}}}
   head("CONTROLLER");
-  if(!binding.empty()&&binding.rfind("padkey:",0)==0)note(std::string("Press a controller button")+cancel_hint(),kGold);
+  poll_padkey_binding();
+  if(!binding.empty()&&binding.rfind("padkey:",0)==0){const int rem=std::max(1,int(std::ceil(8.0-std::chrono::duration<double>(std::chrono::steady_clock::now()-bind_start).count())));note(std::string("Press a controller button or trigger (Back+Start")+(nui::S().touch?", tap again":" or Esc")+" cancels · "+std::to_string(rem)+"s)",kGold);}
   for(const auto& h:kPadHotkeys){const bool ff=!std::strcmp(h.key,"padkey:fast_forward");if(ff&&!speed_works())continue;   // 2.2 MENU: the fast-forward row where the speed can change
    const bool w=binding==h.key;const std::string v=pad_key_name(h.key);const bool chord=ff&&ff_pad_mode()!=1;const Pill pills[]={{w?"PRESS A BUTTON":v.c_str(),w},{"",false,true},{"Back + RB",false}};
    const char* sub=!std::strcmp(h.key,"padkey:menu")?"Hold it half a second to switch Classic / Remastered":!ff?nullptr:ff_pad_mode()==0?"Off (the key and the touch button still work)":
     settings.get("fast_forward_toggle",0)?(ff_pad_mode()==1?"Press both together to switch it on or off; both still reach the game":"Press to switch it on or off"):(ff_pad_mode()==1?"Hold both together to run fast; both still reach the game":"Runs fast while held");
    const int hit=pill_row(h.key,ff?kIcBolt:kIcPad,h.label,sub,pills,chord?3:2);
-   if(hit==0){if(w&&clicked())binding.clear();else{binding=h.key;bind_start=std::chrono::steady_clock::now();}}if(hit==1)settings.set(h.key,"none");
+   if(hit==0){if(w&&clicked())finish_pad_bind();else{start_bind(h.key);const int sp=ctl_port;if(PADGetIndexForPort(ctl_port)<0)ctl_port=0;capture_bind_baseline();ctl_port=sp;}}if(hit==1)settings.set(h.key,"none");
    if(hit==2){settings.values.erase(h.key);settings.save();show_toast("Fast-forward button: Back + RB");}}   // 2.2 MENU: back to the default chord
   check("Back + Start opens this menu","pad_combo_menu",1,input::has_select(s)?"Hold both for one second (for controllers without a Guide button); both still reach the game":"For controllers without a Guide button",kIcPad);
   if(speed_works())combo("Fast-forward key","fast_forward_toggle",{{0,"While held"},{1,"Toggle on press"}},0,"The key, the controller button and the touch button",kIcBolt);

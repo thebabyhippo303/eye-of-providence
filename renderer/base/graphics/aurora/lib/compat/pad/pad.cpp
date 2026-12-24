@@ -651,7 +651,55 @@ static void EnsureMappingLoaded(aurora::input::GameController* controller) {
   }
 }
 
-static int32_t _get_half_axis(const aurora::input::GameController* controller, PADAxis axis) {
+static int32_t _read_gamepad_axis_safe(aurora::input::GameController* controller, SDL_GamepadAxis axis) {
+  if (controller == nullptr || controller->m_controller == nullptr) {
+    return 0;
+  }
+  const int32_t raw = static_cast<int32_t>(SDL_GetGamepadAxis(controller->m_controller, axis));
+  if (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+    const int ti = (axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) ? 0 : 1;
+    if (!controller->m_trigInitDone[ti]) {
+      controller->m_trigInitDone[ti] = true;
+      controller->m_trigInitVal[ti] = raw;
+      // Android / virtual gamepads can report ~16384 (midpoint) on unmoved triggers until the first MotionEvent.
+      controller->m_trigSettled[ti] = !(raw >= 15800 && raw <= 16900);
+    }
+    if (!controller->m_trigSettled[ti]) {
+      if (std::abs(raw - controller->m_trigInitVal[ti]) >= 2000) {
+        controller->m_trigSettled[ti] = true;
+      } else {
+        return 0;
+      }
+    }
+  }
+  return raw;
+}
+
+s32 PADGetNativeAxisValue(const u32 port, const s32 nativeAxis) {
+  auto* controller = aurora::input::get_controller_for_player(port);
+  if (controller == nullptr || nativeAxis < 0 || nativeAxis >= SDL_GAMEPAD_AXIS_COUNT) {
+    return 0;
+  }
+  return _read_gamepad_axis_safe(controller, static_cast<SDL_GamepadAxis>(nativeAxis));
+}
+
+static bool _is_native_button_pressed(aurora::input::GameController* controller, u32 nativeButton) {
+  if (nativeButton == PAD_NATIVE_BUTTON_INVALID) {
+    return false;
+  }
+  if (PADNativeButtonIsAxis(nativeButton)) {
+    const auto ax = PADDecodeAxisFromButton(nativeButton);
+    if (ax.nativeAxis < 0 || ax.nativeAxis >= SDL_GAMEPAD_AXIS_COUNT) {
+      return false;
+    }
+    const int32_t raw = _read_gamepad_axis_safe(controller, static_cast<SDL_GamepadAxis>(ax.nativeAxis)) *
+        static_cast<int32_t>(ax.sign);
+    return raw >= 16384;
+  }
+  return SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(nativeButton));
+}
+
+static int32_t _get_half_axis(aurora::input::GameController* controller, PADAxis axis) {
   const auto iter =
       std::ranges::find_if(controller->m_axisMapping, [axis](const auto& pair) { return pair.padAxis == axis; });
   if (iter == controller->m_axisMapping.end()) {
@@ -660,8 +708,7 @@ static int32_t _get_half_axis(const aurora::input::GameController* controller, P
 
   if (iter->nativeAxis.nativeAxis != -1) {
     const auto [nativeAxis, sign] = iter->nativeAxis;
-    const int32_t raw = static_cast<int32_t>(
-        SDL_GetGamepadAxis(controller->m_controller, static_cast<SDL_GamepadAxis>(nativeAxis)));
+    const int32_t raw = _read_gamepad_axis_safe(controller, static_cast<SDL_GamepadAxis>(nativeAxis));
     const int32_t signedVal = raw * static_cast<int32_t>(sign);
     return std::clamp<int32_t>(signedVal, 0, SDL_JOYSTICK_AXIS_MAX);
   }
@@ -829,7 +876,7 @@ u32 PADRead(PADStatus* status) {
       bool rightTriggerSet = false;
       std::ranges::for_each(controller->m_buttonMapping, [&controller, &i, &status, &leftTriggerSet,
                                                           &rightTriggerSet](const auto& mapping) {
-        if (SDL_GetGamepadButton(controller->m_controller, static_cast<SDL_GamepadButton>(mapping.nativeButton))) {
+        if (_is_native_button_pressed(controller, mapping.nativeButton)) {
           status[i].button |= mapping.padButton;
         }
 
@@ -1205,13 +1252,56 @@ void PADSetButtonMapping(const u32 port, const PADButtonMapping mapping) {
   if (iter == controller->m_buttonMapping.end()) {
     return;
   }
+  const u32 prevButton = iter->nativeButton;
+  const u32 nextButton = mapping.nativeButton;
 
+  if (nextButton != PAD_NATIVE_BUTTON_INVALID) {
+    // 1. Swap with any other digital button row that currently holds nextButton.
+    for (auto& other : controller->m_buttonMapping) {
+      if (other.padButton != mapping.padButton && other.nativeButton == nextButton) {
+        other.nativeButton = prevButton;
+      }
+    }
+    // 2. Swap with any non-paired axis row (e.g. LT on A swaps out L trigger so LT does not fire both).
+    const bool nextIsAxis = PADNativeButtonIsAxis(nextButton);
+    const PADSignedNativeAxis nextAx = nextIsAxis ? PADDecodeAxisFromButton(nextButton) : PADSignedNativeAxis{-1, AXIS_SIGN_POSITIVE};
+    for (auto& otherAx : controller->m_axisMapping) {
+      if ((mapping.padButton == PAD_TRIGGER_L && otherAx.padAxis == PAD_AXIS_TRIGGER_L) ||
+          (mapping.padButton == PAD_TRIGGER_R && otherAx.padAxis == PAD_AXIS_TRIGGER_R)) {
+        continue;
+      }
+      const bool match = nextIsAxis
+          ? (otherAx.nativeAxis.nativeAxis == nextAx.nativeAxis && otherAx.nativeAxis.sign == nextAx.sign)
+          : (otherAx.nativeAxis.nativeAxis < 0 && otherAx.nativeButton == static_cast<s32>(nextButton));
+      if (match) {
+        if (prevButton == PAD_NATIVE_BUTTON_INVALID) {
+          otherAx.nativeAxis = {-1, AXIS_SIGN_POSITIVE};
+          otherAx.nativeButton = -1;
+        } else if (PADNativeButtonIsAxis(prevButton)) {
+          otherAx.nativeAxis = PADDecodeAxisFromButton(prevButton);
+          otherAx.nativeButton = -1;
+        } else {
+          otherAx.nativeAxis = {-1, AXIS_SIGN_POSITIVE};
+          otherAx.nativeButton = static_cast<s32>(prevButton);
+        }
+      }
+    }
+  }
   *iter = mapping;
 }
 
 void PADSetAllButtonMappings(const u32 port, const PADButtonMapping buttons[PAD_BUTTON_COUNT]) {
+  auto* controller = aurora::input::get_controller_for_player(port);
+  if (controller == nullptr) {
+    return;
+  }
+  EnsureMappingLoaded(controller);
   for (uint32_t i = 0; i < PAD_BUTTON_COUNT; ++i) {
-    PADSetButtonMapping(port, buttons[i]);
+    const auto iter = std::ranges::find_if(controller->m_buttonMapping,
+                                           [b = buttons[i]](const auto& pair) { return b.padButton == pair.padButton; });
+    if (iter != controller->m_buttonMapping.end()) {
+      *iter = buttons[i];
+    }
   }
 }
 
@@ -1254,19 +1344,62 @@ void PADSetAxisMapping(const u32 port, const PADAxisMapping mapping) {
   if (iter == controller->m_axisMapping.end()) {
     return;
   }
+  const PADAxisMapping prev = *iter;
+  const bool nextIsAxis = mapping.nativeAxis.nativeAxis >= 0;
+  const bool nextIsBtn = !nextIsAxis && mapping.nativeButton >= 0;
 
-  // If the user rebinds one half of a stick to the exact native axis+sign currently held by
-  // its opposing half (e.g. inverting C-stick Up by pulling Down), automatically flip the
-  // opposing half to the opposite sign instead of leaving both halves cancelling to zero.
-  const int32_t oppAxis = _opposing_stick_axis(mapping.padAxis);
-  if (oppAxis >= 0 && mapping.nativeAxis.nativeAxis >= 0) {
-    const auto oppIt = std::ranges::find_if(controller->m_axisMapping,
-                                            [oppAxis](const auto& pair) { return pair.padAxis == static_cast<PADAxis>(oppAxis); });
-    if (oppIt != controller->m_axisMapping.end() &&
-        oppIt->nativeAxis.nativeAxis == mapping.nativeAxis.nativeAxis &&
-        oppIt->nativeAxis.sign == mapping.nativeAxis.sign) {
-      oppIt->nativeAxis.sign = (mapping.nativeAxis.sign == AXIS_SIGN_POSITIVE) ? AXIS_SIGN_NEGATIVE : AXIS_SIGN_POSITIVE;
-      oppIt->nativeButton = PAD_NATIVE_BUTTON_INVALID;
+  PADAxis partner = PAD_AXIS_COUNT;
+  switch (mapping.padAxis) {
+  case PAD_AXIS_LEFT_X_POS: partner = PAD_AXIS_LEFT_X_NEG; break;
+  case PAD_AXIS_LEFT_X_NEG: partner = PAD_AXIS_LEFT_X_POS; break;
+  case PAD_AXIS_LEFT_Y_POS: partner = PAD_AXIS_LEFT_Y_NEG; break;
+  case PAD_AXIS_LEFT_Y_NEG: partner = PAD_AXIS_LEFT_Y_POS; break;
+  case PAD_AXIS_RIGHT_X_POS: partner = PAD_AXIS_RIGHT_X_NEG; break;
+  case PAD_AXIS_RIGHT_X_NEG: partner = PAD_AXIS_RIGHT_X_POS; break;
+  case PAD_AXIS_RIGHT_Y_POS: partner = PAD_AXIS_RIGHT_Y_NEG; break;
+  case PAD_AXIS_RIGHT_Y_NEG: partner = PAD_AXIS_RIGHT_Y_POS; break;
+  default: break;
+  }
+
+  if (partner < PAD_AXIS_COUNT && nextIsAxis) {
+    const auto piter = std::ranges::find_if(controller->m_axisMapping,
+                                            [partner](const auto& pair) { return pair.padAxis == partner; });
+    if (piter != controller->m_axisMapping.end() &&
+        piter->nativeAxis.nativeAxis == mapping.nativeAxis.nativeAxis &&
+        piter->nativeAxis.sign == mapping.nativeAxis.sign) {
+      piter->nativeAxis.sign =
+          (mapping.nativeAxis.sign == AXIS_SIGN_POSITIVE) ? AXIS_SIGN_NEGATIVE : AXIS_SIGN_POSITIVE;
+    }
+  }
+
+  if (nextIsAxis || nextIsBtn) {
+    for (auto& otherAx : controller->m_axisMapping) {
+      if (otherAx.padAxis == mapping.padAxis || otherAx.padAxis == partner) {
+        continue;
+      }
+      const bool match = nextIsAxis
+          ? (otherAx.nativeAxis.nativeAxis == mapping.nativeAxis.nativeAxis &&
+             otherAx.nativeAxis.sign == mapping.nativeAxis.sign)
+          : (otherAx.nativeAxis.nativeAxis < 0 && otherAx.nativeButton == mapping.nativeButton);
+      if (match) {
+        otherAx.nativeAxis = prev.nativeAxis;
+        otherAx.nativeButton = prev.nativeButton;
+      }
+    }
+    const u32 nextAsBtn = nextIsAxis
+        ? PADEncodeAxisAsButton(mapping.nativeAxis.nativeAxis, mapping.nativeAxis.sign)
+        : static_cast<u32>(mapping.nativeButton);
+    const u32 prevAsBtn = (prev.nativeAxis.nativeAxis >= 0)
+        ? PADEncodeAxisAsButton(prev.nativeAxis.nativeAxis, prev.nativeAxis.sign)
+        : (prev.nativeButton >= 0 ? static_cast<u32>(prev.nativeButton) : PAD_NATIVE_BUTTON_INVALID);
+    for (auto& otherBtn : controller->m_buttonMapping) {
+      if ((mapping.padAxis == PAD_AXIS_TRIGGER_L && otherBtn.padButton == PAD_TRIGGER_L) ||
+          (mapping.padAxis == PAD_AXIS_TRIGGER_R && otherBtn.padButton == PAD_TRIGGER_R)) {
+        continue;
+      }
+      if (otherBtn.nativeButton == nextAsBtn) {
+        otherBtn.nativeButton = prevAsBtn;
+      }
     }
   }
 
@@ -1274,8 +1407,17 @@ void PADSetAxisMapping(const u32 port, const PADAxisMapping mapping) {
 }
 
 void PADSetAllAxisMappings(const u32 port, const PADAxisMapping axes[PAD_AXIS_COUNT]) {
+  auto* controller = aurora::input::get_controller_for_player(port);
+  if (controller == nullptr) {
+    return;
+  }
+  EnsureMappingLoaded(controller);
   for (uint32_t i = 0; i < PAD_AXIS_COUNT; ++i) {
-    PADSetAxisMapping(port, axes[i]);
+    const auto iter = std::ranges::find_if(controller->m_axisMapping,
+                                           [a = axes[i]](const auto& pair) { return a.padAxis == pair.padAxis; });
+    if (iter != controller->m_axisMapping.end()) {
+      *iter = axes[i];
+    }
   }
 }
 
@@ -1611,6 +1753,12 @@ const char* PADGetButtonName(const PADButton button) {
 }
 
 const char* PADGetNativeButtonName(u32 button) {
+  if (button == PAD_NATIVE_BUTTON_INVALID) {
+    return nullptr;
+  }
+  if (PADNativeButtonIsAxis(button)) {
+    return PADGetNativeAxisName(PADDecodeAxisFromButton(button));
+  }
   return SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(button));
 }
 
