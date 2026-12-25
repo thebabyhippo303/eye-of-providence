@@ -3836,7 +3836,7 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
   const bool is_xfb = cmd.format == 0xFu;
   if (is_xfb && cmd.dest_address == 0u) return;  // a display copy without destination only sets the clear values
   if (cmd.width == 0u || cmd.height == 0u || current_pass_index() == UINT32_MAX) return;
-  if (is_xfb) ++g_displayCopies;  // every display copy (the frame dump / digest picture number)
+  if (is_xfb) { ++g_displayCopies; gfx::note_display_copy(); }  // every display copy (the frame dump / digest picture number)
   {  // SAGAS_VIEWPORT_TRACE=A-B (diagnostic): the display copies' source rectangles for pictures A..B (field jitter hunt)
     static const auto ct = [] { unsigned long long a = 0, b = 0; const char* e = NIMBUS_DEVENV("SAGAS_VIEWPORT_TRACE"); if (e && std::sscanf(e, "%llu-%llu", &a, &b) == 2) return std::make_pair(a, b); return std::make_pair(0ull, 0ull); }();
     if (is_xfb && ct.second != 0ull && g_displayCopies >= ct.first && g_displayCopies <= ct.second)

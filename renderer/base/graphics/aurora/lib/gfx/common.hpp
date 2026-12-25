@@ -291,6 +291,8 @@ struct EfbCopyFilterParams final {
 void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                   Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt resolveFormat = GX_TF_RGBA8,
                   const ClipRect* sampleRect = nullptr, const ClipRect* dstOrigin = nullptr);
+// A display copy was made: how much of the EFB counts as painted is kept over the last few seconds of them.
+void note_display_copy();
 // The current EFB pass's next resolve_pass applies the EFB copy filter `filter` (GX copies, gxcore_draw.cpp; an
 // inactive filter leaves the copy unfiltered).
 void set_copy_filter(const EfbCopyFilterParams& filter);

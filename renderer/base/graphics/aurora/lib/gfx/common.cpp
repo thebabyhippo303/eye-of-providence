@@ -405,6 +405,29 @@ static webgpu::TextureWithSampler g_offscreenColor;
 static webgpu::TextureWithSampler g_offscreenDepth;
 static Viewport g_cachedViewport;
 static ClipRect g_cachedScissor;
+// How far right and down the EFB has been painted: the draws' scissors, in target pixels. The lines a game never paints
+// (the EFB has 528, a picture mostly 448 or 480) need not survive a clear of the picture above them (resolve_pass).
+// Kept over the last 120 to 240 display copies, so a strip that is only painted now and then still counts.
+struct EfbPainted {
+  int32_t right = 0, bottom = 0;                // in this span
+  int32_t earlierRight = 0, earlierBottom = 0;  // in the span before
+  uint32_t copies = 0;
+  void draw(const ClipRect& scissor) {
+    right = std::max(right, scissor.x + scissor.width);
+    bottom = std::max(bottom, scissor.y + scissor.height);
+  }
+  void displayCopy() {
+    if (++copies < 120u) return;
+    copies = 0;
+    earlierRight = right, earlierBottom = bottom, right = bottom = 0;
+  }
+  bool within(const ClipRect& rect) const {
+    return rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= std::max(right, earlierRight) &&
+           rect.y + rect.height >= std::max(bottom, earlierBottom);
+  }
+};
+static EfbPainted g_efbPainted;
+void note_display_copy() { g_efbPainted.displayCopy(); }
 
 using PresentClock = std::chrono::steady_clock;
 static constexpr auto PresentFpsWindow = std::chrono::seconds{1};
@@ -835,6 +858,7 @@ gx::DrawData* get_last_draw_command() {
 }
 
 static void push_draw_command(ShaderDrawCommand data) {
+  if (!g_inOffscreen && data.type != ShaderType::Clear) g_efbPainted.draw(g_cachedScissor);
   push_command(CommandType::Draw, Command::Data{.draw = data});
   ++g_drawCallCount;
 }
@@ -916,12 +940,16 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
   auto& recording = current_frame_packet();
   enqueue_pass(recording, g_recordingFrameSlot, g_currentRenderPass);
 
-  // Populate new render pass from previous. GX clears only the copy's source rectangle: a copy of the whole target
-  // clears with the new pass's attachments, a partial one (e.g. a strip rendered below the picture and copied to a
-  // texture mid-frame) with a clear draw scissored to the rectangle, so the rest of the EFB keeps its pixels.
+  // Populate new render pass from previous. GX clears only the copy's source rectangle: a copy of the whole target, or
+  // of all that is ever painted in it, clears with the new pass's attachments. A partial one (e.g. a strip rendered
+  // below the picture and copied to a texture mid-frame) clears with a draw scissored to the rectangle, so the rest of
+  // the EFB keeps its pixels. A draw instead of an attachment clear makes a tiled GPU load the old frame first, and an
+  // Adreno 650 (driver 512.746) then keeps the old depth in a few 4x4 cells: what a frame draws behind the last one's
+  // letters goes missing there.
   const auto msaaSamples = prevPass.msaaSamples;
-  const bool wholeTarget = rect.x <= 0 && rect.y <= 0 && int64_t(rect.x) + rect.width >= int64_t(prevPass.targetSize.width) &&
-                           int64_t(rect.y) + rect.height >= int64_t(prevPass.targetSize.height);
+  const bool wholeTarget = (rect.x <= 0 && rect.y <= 0 && int64_t(rect.x) + rect.width >= int64_t(prevPass.targetSize.width) &&
+                            int64_t(rect.y) + rect.height >= int64_t(prevPass.targetSize.height)) ||
+                           (!prevPass.offscreen && g_efbPainted.within(rect));
   RenderPass newPass{
       .label = pass_label("EFB"),
       .colorView = prevPass.colorView,
@@ -1661,6 +1689,7 @@ bool begin_frame() {
   pass.label = pass_label("EFB");
   set_efb_targets(pass);
   if(g_preserveEfbBetweenFrames&&g_hasPreservedEfbFrame){pass.clearColor=false;pass.clearDepth=false;}
+  else g_efbPainted={};  // this frame starts with a clean EFB
   g_hasPreservedEfbFrame=true;
   pass.clearColorValue = gx::g_gxState.clearColor;
   pass.clearDepthValue = gx::clear_depth_value();
