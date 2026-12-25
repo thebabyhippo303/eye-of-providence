@@ -283,6 +283,7 @@ struct EfbCopyFilterParams final {
   bool clamp_top{}, clamp_bottom{};
   float gamma_rcp{1.0f};
   std::uint32_t filter_row[3]{};
+  std::uint32_t door_step{};  // core::screen_door_step: the picture has a screen-door mask the copy has to blend
 };
 // sampleRect (optional): the EFB rectangle the destination texture maps onto, when it differs from the copied
 // rectangle `rect` (a placed copy, gxcore_draw.cpp); the EFB clear after the copy always takes `rect`.

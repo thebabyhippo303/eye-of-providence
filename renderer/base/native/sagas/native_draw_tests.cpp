@@ -427,6 +427,21 @@ void pieces_keep_their_edges() {
   clamps(plan, 1, 1, "two stages that read the map the same way");
   plan.constants.texmatrices[3][0] = 2.f;
   clamps(plan, 0, 1, "one stage repeats the map: it must go on repeating");
+  // A building that fades with a mask of 8x8 texels over the screen's 640x448
+  auto building = window_piece(32, 336, 40, 344, 0, 0, 8, 8);
+  building.pipeline.color_update = 1;
+  building.pipeline.shader.alpha_comp0 = std::uint8_t(core::CompareMode::Greater);
+  building.pipeline.shader.alpha_comp1 = std::uint8_t(core::CompareMode::Greater);
+  auto& mask = building.primary.sampler;
+  mask.wrap_s = mask.wrap_t = 1;
+  check(!core::pixels::screen_door(building), "a map at its own size is no mask");
+  building.texcoords[0].scale_s = 640, building.texcoords[0].scale_t = 448;
+  check(core::pixels::screen_door(building), "a small map repeated over the screen is a mask");
+  mask.wrap_t = 0;
+  check(!core::pixels::screen_door(building), "a map that does not repeat is no mask");
+  mask.wrap_t = 1;
+  building.pipeline.shader.alpha_comp0 = building.pipeline.shader.alpha_comp1 = std::uint8_t(core::CompareMode::Always);
+  check(!core::pixels::screen_door(building), "without an alpha test nothing is cut out");
   auto side = window_piece(32, 336, 40, 432, 0, 0, 8, 96);
   core::pixels::clamp_maps(side, core::pixels::whole_texel_edges(side));
   check(side.primary.sampler.host_address_u == 0 && side.primary.sampler.host_address_v == 1, "the clamp must reach the sampler");

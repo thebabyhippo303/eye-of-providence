@@ -318,6 +318,26 @@ inline bool whole_pixel_edges(const core::DrawPlan& p, double gap, float rows[2]
   return moved;
 }
 
+// Whether a draw cuts a see-through pattern into itself with a screen-door mask: a stage repeats a map of at most 32x32
+// texels, in both directions, over a coordinate whose scale (SU_SSIZE / SU_TSIZE) is at least four times as large, and
+// the alpha test can drop pixels (Harvest Moon: A Wonderful Life, a building in front of the player).
+inline bool screen_door(const core::DrawPlan& p) {
+  const auto& sh=p.pipeline.shader;
+  constexpr auto kAlways=std::uint8_t(core::CompareMode::Always);
+  if (!sh.textured || !p.pipeline.color_update || (sh.alpha_comp0==kAlways && sh.alpha_comp1==kAlways)) return false;
+  for (unsigned st=0;st<sh.num_tev_stages && st<core::kMaxTevStages;++st) {
+    const auto& stage=sh.tev_stages[st];
+    if (!stage.tevorders_enable || stage.tevorders_texcoord>=sh.num_tex_gens || stage.tevorders_texcoord>=core::kMaxTexGens) continue;
+    const unsigned map=stage.tevorders_texmap&7u;
+    const auto& tex=p.texmap_mask ? p.textures[map] : p.primary;
+    const auto& sampler=p.texmap_mask ? p.samplers[map] : p.primary.sampler;
+    const auto& coord=p.texcoords[stage.tevorders_texcoord];
+    if (tex.valid && coord.valid && tex.width && tex.height && tex.width<=32u && tex.height<=32u && sampler.wrap_s==1u &&
+        sampler.wrap_t==1u && coord.scale_s>=4u*tex.width && coord.scale_t>=4u*tex.height) return true;
+  }
+  return false;
+}
+
 // Maps to clamp instead of repeating them, one bit each, in s and in t.
 struct ClampedMaps {
   std::uint8_t s{}, t{};

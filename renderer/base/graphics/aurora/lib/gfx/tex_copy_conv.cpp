@@ -584,7 +584,7 @@ struct CopyFilterUbo {
   float src_offset[2]{};
   float src_size[2]{};
   uint32_t filter_coefficients[3]{};
-  uint32_t _pad0 = 0;
+  uint32_t door_step = 0;
   float gamma_rcp = 1.0f;
   alignas(8) float clamp_tb[2]{};
   float pixel_height = 0.0f;
@@ -604,6 +604,7 @@ static CopyFilterUbo make_copy_filter_ubo(const EfbCopyFilterParams& filter, con
   u.src_size[0] = norm(rect.width, false);
   u.src_size[1] = norm(rect.height, true);
   std::copy(std::begin(filter.filter_row), std::end(filter.filter_row), u.filter_coefficients);
+  u.door_step = filter.door_step;
   u.gamma_rcp = filter.gamma_rcp;
   // texcoord clamp at the source's top / bottom edge when the copy asks for it, else the texture's own edge (0 / 1)
   const float edge[2] = {u.src_offset[1], u.src_offset[1] + u.src_size[1]};

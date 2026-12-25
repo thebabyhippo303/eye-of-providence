@@ -245,6 +245,11 @@ bool copy_filter_can_overflow(const std::uint32_t* rows) {
 
 // --- 20. WGSL module for filtered EFB copies -----------------------------------
 
+std::uint32_t screen_door_step(float texels_x, float texels_y) {
+  const auto fixed = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.f, 255.f) * 256.f + 0.5f); };
+  return texels_x > 1.f && texels_y > 1.f ? fixed(texels_x) << 16 | fixed(texels_y) : 0u;
+}
+
 std::string efb_copy_filter_wgsl(const EfbCopyFilterKey& key) {
   // Exactness: the module computes what the reference renderer's copy module computes (texel truncation to 0..255,
   // the 24-bit depth scale, the float BT.601 dot products, gamma on all four lanes with exponent 1 for alpha).
@@ -263,7 +268,7 @@ std::string efb_copy_filter_wgsl(const EfbCopyFilterKey& key) {
   field("src_offset", "vec2<f32>");
   field("src_size", "vec2<f32>");
   field("coefs", "vec3<u32>");  // weights of the line above, the line, the line below
-  field("coef_pad", "u32");
+  field("door_step", "u32");  // screen_door_step: one EFB pixel in texels, or 0
   field("gamma_rcp", "f32");
   field("clamp_tb", "vec2<f32>");
   field("pixel_height", "f32");
@@ -285,6 +290,23 @@ std::string efb_copy_filter_wgsl(const EfbCopyFilterKey& key) {
   ln(1, "o.uv = cf.src_offset + cf.src_size * vec2<f32>(cx, cy);");
   ln(1, "return o;");
   ln(0, "}");
+  // A see-through object drawn with a 1-pixel checkerboard mask: the hardware's copy weights (1/4, 1/2, 1/4 of three
+  // lines) blend it to an even half-transparency. Above one texel per pixel the weights here step one texel, which keeps
+  // the picture sharp and the mask visible. In such a frame this takes out just what the mask adds: the part of the 3x3
+  // pixels around a place that alternates in both directions. A line or an edge along x or y has no such part.
+  if (!depth && three_lines) {
+    ln(0, "fn without_mask(c: vec4<f32>, at: vec2<f32>) -> vec4<f32> {");
+    ln(1, "if (cf.door_step == 0u) { return c; }");
+    ln(1, "let d = vec2<f32>(f32(cf.door_step >> 16u), f32(cf.door_step & 0xffffu)) / (256.0 * vec2<f32>(textureDimensions(copy_src)));");
+    ln(1, "let x = vec3<f32>(at.x - d.x, at.x, at.x + d.x);");
+    ln(1, "let y = vec3<f32>(clamp(at.y - d.y, cf.clamp_tb.x, cf.clamp_tb.y), at.y, clamp(at.y + d.y, cf.clamp_tb.x, cf.clamp_tb.y));");
+    ln(1, "let sides = textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.x, y.y), 0.0).rgb + textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.z, y.y), 0.0).rgb +");
+    ln(1, "            textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.y, y.x), 0.0).rgb + textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.y, y.z), 0.0).rgb;");
+    ln(1, "let corners = textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.x, y.x), 0.0).rgb + textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.z, y.x), 0.0).rgb +");
+    ln(1, "              textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.x, y.z), 0.0).rgb + textureSampleLevel(copy_src, copy_smp, vec2<f32>(x.z, y.z), 0.0).rgb;");
+    ln(1, "return vec4<f32>(clamp(c.rgb - (4.0 * c.rgb - 2.0 * sides + corners) / 16.0, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);");
+    ln(0, "}");
+  }
   // One source line (k = -1, 0, 1 lines away, clamped to the source rows) as 0..255 integers; depth as its three
   // 8-bit parts.
   ln(0, "fn copy_row(uv: vec2<f32>, k: f32) -> vec4<u32> {");
@@ -296,7 +318,7 @@ std::string efb_copy_filter_wgsl(const EfbCopyFilterKey& key) {
     ln(1, "let z = min(u32(clamp(zf, 0.0, 1.0) * 16777216.0), 16777215u);");  // far (1.0) copies as 0xFFFFFF, never wraps to 0
     ln(1, "return vec4<u32>((z >> 16u) & 255u, (z >> 8u) & 255u, z & 255u, 255u);");
   } else {
-    ln(1, "let c = textureSample(copy_src, copy_smp, at);");
+    ln(1, three_lines ? "let c = without_mask(textureSample(copy_src, copy_smp, at), at);" : "let c = textureSample(copy_src, copy_smp, at);");
     std::string lanes;
     for (const char* l : {"r", "g", "b", "a"})
       lanes += std::string(lanes.empty() ? "" : ", ") + "u32(c." + l + " * 255.0)";

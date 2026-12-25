@@ -3809,6 +3809,7 @@ void lfx_encode_post(const wgpu::CommandEncoder& cmd, const wgpu::Texture& color
 // The copy post-process a copy command asks for: its row weights and clamps, gamma, intensity, half-size sampling and
 // overflow behaviour, from a depth or a colour source (the EFB always has alpha). It is needed (active) when any of
 // the weights, gamma, intensity, halving or overflow is.
+static bool g_screenDoorDrawn = false;  // a draw since the last display copy used a screen-door mask (record thread)
 static EfbCopyFilterParams copy_filter_of(const core::EfbCopyCommand& c, bool depth_source) {
   EfbCopyFilterParams f{};
   std::copy_n(c.filter_row, 3, f.filter_row);
@@ -4042,7 +4043,13 @@ void apply_efb_copy(const core::EfbCopyCommand& cmd) {
   const float clearZ = float(cmd.clear_z & 0xFFFFFFu) / 16777215.f;
   const float clearDepth = gx::UseReversedZ ? 1.f - clearZ : clearZ;
   // The copy filter of the resolve pass; display copies take it too (deflicker taps, gamma).
-  const EfbCopyFilterParams filter = copy_filter_of(cmd, !is_xfb && gx::is_depth_format(static_cast<u32>(fmt)));
+  EfbCopyFilterParams filter = copy_filter_of(cmd, !is_xfb && gx::is_depth_format(static_cast<u32>(fmt)));
+  // A picture with a screen-door mask in it: the console's flicker filter blends the mask, so the copy has to.
+  if (is_xfb) {
+    if (g_screenDoorDrawn && filter.all_copy_filter_coefs_needed)
+      filter.door_step = core::screen_door_step(float(srcRect.width) / float(cmd.width), float(srcRect.height) / float(cmd.height));
+    g_screenDoorDrawn = false;
+  }
   // XFB copies clear only when the EFB is kept between frames (otherwise the next frame's clear does it).
   const bool do_clear = cmd.clear && (!is_xfb || gfx::preserve_efb_between_frames());
   // The EFB clear after the copy (GX_SetCopyClear values), for each PE write enabled: colour, alpha, depth.
@@ -4269,6 +4276,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   const size_t vertexBytes = size_t(plan.vertex_count) * plan.vertex_stride;
   if (plan.indices.empty() || vertexBytes == 0u || plan.vertices.size() * sizeof(float) < vertexBytes) return true;
   if (current_pass_index() == UINT32_MAX) return false;  // no frame / render pass to record into
+  if (!g_screenDoorDrawn && core::pixels::screen_door(plan)) g_screenDoorDrawn = true;  // the display copy blends it
   // Viewport from the XF viewport registers: scale x / y / z (wd / 2, -ht / 2, z range) and offset x / y / z (origin +
   // half size + scissor offset, far z).
   if (plan.viewport_valid) {

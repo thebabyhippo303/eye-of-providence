@@ -635,20 +635,20 @@ static_assert(sizeof(EfbCopyFilterKey) == 8u, "EfbCopyFilterKey: eight flags");
 
 // Uniforms of the copy post-process, laid out as the WGSL CopyFilterUniform that efb_copy_filter_wgsl
 // declares (efb.cpp): filter_coefficients are coef_prev / coef_cur / coef_next, the weights of the line above, the
-// line, the line below, then coef_pad; clamp_tb (texcoord clamp at the top and the bottom of the source) is a vec2f,
+// line, the line below, then door_step (screen_door_step: 0, or the picture has a screen-door mask to blend); clamp_tb (texcoord clamp at the top and the bottom of the source) is a vec2f,
 // so it sits on an 8-byte boundary; pixel_height is one source line in texcoord units. The WGSL struct rounds up to
 // 56 bytes.
 struct EfbCopyFilterUniforms final {
   float src_offset[2]{}, src_size[2]{};
   std::uint32_t filter_coefficients[3]{};
-  std::uint32_t coef_pad{};
+  std::uint32_t door_step{};
   float gamma_rcp{1.f};
   alignas(8) float clamp_tb[2]{};
   float pixel_height{};
 };
 static_assert(offsetof(EfbCopyFilterUniforms, src_size) == 8u && offsetof(EfbCopyFilterUniforms, filter_coefficients) == 16u,
               "EfbCopyFilterUniforms: WGSL CopyFilterUniform layout");
-static_assert(offsetof(EfbCopyFilterUniforms, coef_pad) == 28u && offsetof(EfbCopyFilterUniforms, gamma_rcp) == 32u,
+static_assert(offsetof(EfbCopyFilterUniforms, door_step) == 28u && offsetof(EfbCopyFilterUniforms, gamma_rcp) == 32u,
               "EfbCopyFilterUniforms: WGSL CopyFilterUniform layout");
 static_assert(offsetof(EfbCopyFilterUniforms, clamp_tb) == 40u && offsetof(EfbCopyFilterUniforms, pixel_height) == 48u,
               "EfbCopyFilterUniforms: WGSL CopyFilterUniform layout");
@@ -721,5 +721,8 @@ bool all_copy_filter_coefs_needed(const std::uint32_t* rows);
 // The copy post-process module (7-tap vertical filter, gamma, intensity / YUV), separate from the draw modules.
 // Group 0: binding 0 sampler, 1 source texture, 2 uniforms.
 std::string efb_copy_filter_wgsl(const EfbCopyFilterKey& key);
+// One EFB pixel in source texels for EfbCopyFilterUniforms::door_step: x in the high half, y in the low half, 8.8 fixed
+// point. 0 (off) at one texel per pixel, where the copy's own weights already blend the mask as the hardware does.
+std::uint32_t screen_door_step(float texels_x, float texels_y);
 
 }  // namespace nimbus::gxcore
