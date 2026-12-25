@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What a texture map samples also changes when only its TMEM registers do; a draw keeps the texels TMEM held when it was
-// made; and a coordinate counts in the texels its scale register says, not always in those of the map.
+// made; a coordinate counts in the texels its scale register says, not always in those of the map; and a 2D piece that
+// shows its repeating map texel by texel keeps that map's other edge out of its own.
 #include "gx_test_fifo.hpp"
 #include <providence/eop.h>
 #include <cstdio>
@@ -65,6 +66,10 @@ std::vector<uint8_t> packet() {
   f.bp(0x8c, 0); f.bp(0x94, (kRam + 192u) >> 5);
   quad(f, 352);                                                              // four texels over the quad
   scale(f, 16); quad(f, 448);                                                // sixteen, by hand: the tile repeats four times
+  // a 2D piece of 4x4 pixels with its whole 4x4 map, filtered and set to repeat: red on the left, blue on the right
+  scale(f, 4); f.bp(0x80, 1u | (1u << 2) | (1u << 4) | (4u << 5));
+  f.bp(0x88, 3u | (3u << 10) | (6u << 20)); f.bp(0x94, (kRam + 64u * 3u) >> 5);
+  quad(f, 600, 200, 4, 4);
   f.display_copy(480);
   return f.seal();
 }
@@ -113,11 +118,12 @@ int main() {
     for (unsigned i = 0; i < 4; ++i) {
       expect("scale set by hand, left", 448 + 16 * i + 4, red); expect("scale set by hand, right", 448 + 16 * i + 12, blue);
     }
+    expect("left edge of a repeating map", 600, red, 200); expect("right edge of a repeating map", 603, blue, 200);
     if (!draw(wall())) return 1;
     for (unsigned i = 0; i < kCols * kRows; ++i)
       expect("tile of the wall", kCellW * (i % kCols) + kCellW / 2, wall_colour(i), kCellH * (i / kCols) + kCellH / 2);
     eop_close(ctx);
   }
-  if (!bad) std::puts("Texture maps follow their TMEM registers, draws keep their texels, coordinates follow their scale registers");
+  if (!bad) std::puts("Texture maps follow their TMEM registers, draws keep their texels, coordinates follow their scale registers, pieces keep their edges");
   return bad ? 1 : 0;
 }

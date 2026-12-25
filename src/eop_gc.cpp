@@ -579,6 +579,8 @@ class GcBackend final : public Backend {
         // above scale 1 a 2D rectangle still fills whole console pixels, as in the windowed renderer
         if (float rows[2][4]; scale_ > 1u && gx::pixels::whole_pixel_edges(d->plan, .5 / scale_, rows))
           std::memcpy(d->plan.constants.projection, rows, sizeof rows);
+        // and a repeating map does not show its other edge at the border of a 2D piece
+        if (scale_ > 1u) gx::pixels::clamp_maps(d->plan, gx::pixels::whole_texel_edges(d->plan));
         // its textures, decoded now (the RAM block is the packet's: it is read before submit returns), bound by the
         // rule the WGSL follows: one map at 0 / 1, several maps t at 2t / 2t+1
         const gx::ShaderKey& sk = d->plan.pipeline.shader;

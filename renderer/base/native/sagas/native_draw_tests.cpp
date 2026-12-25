@@ -368,6 +368,70 @@ core::DrawPlan clipped_rectangle(float x0, float y0, float x1, float y1, const i
   return plan;
 }
 
+// A 2D piece with a repeating 8x8 map, `texels` of it from (s, t) over the rectangle.
+core::DrawPlan window_piece(float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1) {
+  auto plan = flat_rectangle(x0, y0, x1, y1);
+  auto& shader = plan.pipeline.shader;
+  shader.textured = shader.tev_valid = shader.num_tex_gens = shader.num_tev_stages = 1;
+  shader.tex_gens[0].enabled = 1;
+  shader.tex_gens[0].sourcerow = 5;
+  shader.tex_gens[0].postmtx_index = 61;
+  shader.tev_stages[0].tevorders_enable = 1;
+  auto& c = plan.constants;
+  for (unsigned r = 0; r < 3; ++r) {
+    c.texmatrices[r][r] = 1.f;
+    c.posttransformmatrices[61 + r][r] = 1.f;
+  }
+  plan.primary.valid = true;
+  plan.primary.width = plan.primary.height = 8;
+  auto& sampler = plan.primary.sampler;
+  sampler.valid = true;
+  sampler.host_address_u = sampler.host_address_v = sampler.host_mag = sampler.host_min = 1;
+  plan.texcoords[0].valid = true;
+  plan.texcoords[0].scale_s = plan.texcoords[0].scale_t = 8;
+  const float corners[4][2] = {{s0, t0}, {s1, t0}, {s1, t1}, {s0, t1}};
+  for (unsigned i = 0; i < 4; ++i)
+    for (unsigned a = 0; a < 2; ++a)
+      plan.vertices.data()[i * core::kVertexFloats + core::kVertexUvOffset / 4 + a] = corners[i][a] / 8.f;
+  return plan;
+}
+
+void pieces_keep_their_edges() {
+  const auto clamps = [](const core::DrawPlan& plan, unsigned s, unsigned t, const char* what) {
+    const auto maps = core::pixels::whole_texel_edges(plan);
+    check(maps.s == s && maps.t == t, what);
+  };
+  clamps(window_piece(32, 336, 40, 344, 0, 0, 8, 8), 1, 1, "a corner that shows its whole map must be clamped");
+  clamps(window_piece(32, 336, 40, 432, 0, 0, 8, 96), 1, 0, "a side piece repeats its map along the side only");
+  clamps(window_piece(40, 336, 600, 432, 0, 0, 560, 96), 0, 0, "a filling repeats its map both ways");
+  clamps(window_piece(600, 336, 608, 344, 8, 0, 0, 8), 1, 1, "a mirrored corner must be clamped as well");
+  clamps(window_piece(32, 336, 48, 352, 0, 0, 8, 8), 0, 0, "an enlarged map is filtered on the console too");
+  clamps(window_piece(32, 336, 36, 340, 2, 2, 6, 6), 0, 0, "a part from the map's middle has no edge to keep");
+  clamps(window_piece(32, 336, 40, 344, 4, 0, 12, 8), 0, 1, "a map that repeats inside the piece must go on repeating");
+  auto plan = window_piece(32, 336, 40, 344, 0, 0, 8, 8);
+  plan.primary.sampler.host_mag = plan.primary.sampler.host_min = 0;
+  clamps(plan, 0, 0, "without filtering there is nothing to clamp");
+  plan = window_piece(32, 336, 40, 344, 0, 0, 8, 8);
+  plan.texcoords[0].scale_s = 640;
+  clamps(plan, 0, 0, "a mask over a larger coordinate must go on repeating");
+  plan = window_piece(32, 336, 40, 344, 0, 0, 8, 8);
+  plan.constants.projection[3][2] = -1.f;
+  plan.constants.projection[3][3] = 0.f;
+  clamps(plan, 0, 0, "a surface in the scene keeps its sampler");
+  plan = window_piece(32, 336, 40, 344, 0, 0, 8, 8);
+  plan.pipeline.shader.num_tex_gens = plan.pipeline.shader.num_tev_stages = 2;
+  plan.pipeline.shader.tex_gens[1] = plan.pipeline.shader.tex_gens[0];
+  plan.pipeline.shader.tev_stages[1].tevorders_enable = plan.pipeline.shader.tev_stages[1].tevorders_texcoord = 1;
+  plan.texcoords[1] = plan.texcoords[0];
+  plan.constants.texmatrices[3][0] = plan.constants.texmatrices[4][1] = 1.f;
+  clamps(plan, 1, 1, "two stages that read the map the same way");
+  plan.constants.texmatrices[3][0] = 2.f;
+  clamps(plan, 0, 1, "one stage repeats the map: it must go on repeating");
+  auto side = window_piece(32, 336, 40, 432, 0, 0, 8, 96);
+  core::pixels::clamp_maps(side, core::pixels::whole_texel_edges(side));
+  check(side.primary.sampler.host_address_u == 0 && side.primary.sampler.host_address_v == 1, "the clamp must reach the sampler");
+}
+
 void rectangles_reach_the_border() {
   float rows[2][4];
   constexpr int screen[4] = {0, 0, 640, 480}, corner[4] = {128, 64, 384, 320};
@@ -465,6 +529,7 @@ void rectangles_reach_the_border() {
 int main() {
   try {
     rectangles_reach_the_border();
+    pieces_keep_their_edges();
     rejected_xf_does_not_poison_following_commands();
     normal_coordinate_source();
     texel_snapshots();

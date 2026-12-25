@@ -318,4 +318,107 @@ inline bool whole_pixel_edges(const core::DrawPlan& p, double gap, float rows[2]
   return moved;
 }
 
+// Maps to clamp instead of repeating them, one bit each, in s and in t.
+struct ClampedMaps {
+  std::uint8_t s{}, t{};
+  explicit operator bool() const { return s || t; }
+};
+
+// A 2D piece that shows its map texel by texel, one console pixel each: on the console every sample is a texel's
+// center, so filtering changes nothing. With several samples a pixel, those nearest the piece's edge lie past the
+// center of the map's outermost texel, and a map set to repeat mixes in its opposite edge: a thin line down the side of
+// a window frame or a tile. Where the map does not repeat inside the piece it can be clamped instead; the samples the
+// console takes stay what they are. Counts for a draw of rectangles under an orthographic projection, all of them, and
+// for a map only if every stage that reads it does so this way.
+inline ClampedMaps whole_texel_edges(const core::DrawPlan& p) {
+  const auto& sh=p.pipeline.shader;
+  const auto& c=p.constants;
+  const auto& m=c.projection;
+  const std::size_t count=p.indices.size();
+  if (!(m[3][0]==0 && m[3][1]==0 && m[3][2]==0 && m[3][3]==1) || count<6 || count>6*96 || count%6 || !sh.textured ||
+      p.gpu_decode || !p.viewport_valid || sh.has_pos_mtx_idx || sh.has_tex_mtx_idx || sh.litchan[0].matrix_palette ||
+      p.palette_slots || !p.subdraws.empty() || sh.n_indirect_stages_used) return {};
+  const auto sampler=[&](unsigned map) -> const core::PlanSampler& { return p.texmap_mask ? p.samplers[map] : p.primary.sampler; };
+  const auto repeats=[&](unsigned map) {
+    const auto& s=sampler(map);
+    return (s.host_address_u==1u || s.host_address_v==1u) && (s.host_mag || s.host_min);
+  };
+  const std::size_t stride=p.vertex_stride/sizeof(float);
+  if (stride<3 || p.vertices.size()/stride<p.vertex_count) return {};
+  const auto layout=core::compact_vertex_layout(sh);
+  std::uint8_t readS=0xffu, readT=0xffu, read=0;  // the stages so far allow it; the maps they read
+  for (unsigned st=0;st<sh.num_tev_stages && st<core::kMaxTevStages;++st) {
+    const auto& stage=sh.tev_stages[st];
+    if (!stage.tevorders_enable) continue;
+    const unsigned map=stage.tevorders_texmap&7u, bit=1u<<map;
+    const unsigned gen=stage.tevorders_texcoord<sh.num_tex_gens ? stage.tevorders_texcoord : 0u;
+    read|=std::uint8_t(bit);
+    if (!(readS&bit) && !(readT&bit)) continue;
+    const auto refuse=[&] { readS&=std::uint8_t(~bit); readT&=std::uint8_t(~bit); };
+    const auto& g=sh.tex_gens[gen];
+    const auto& tex=p.texmap_mask ? p.textures[map] : p.primary;
+    const auto& coord=p.texcoords[gen];
+    const unsigned from=unsigned(g.sourcerow)-5u;   // the vertex's texture coordinate the generator reads
+    if (!repeats(map) || gen>=core::kMaxTexGens || sh.num_tex_gens==0 || g.texgentype || g.projection || g.inputform ||
+        from>=core::kMaxTexGens || !tex.valid || !coord.valid || coord.scale_s!=tex.width || coord.scale_t!=tex.height) { refuse(); continue; }
+    const std::int32_t at=p.compact_vertices ? layout.uv[from] : std::int32_t(core::kVertexUvOffset+8u*from);
+    if (at<0 || std::size_t(at)/4+2>stride) { refuse(); continue; }
+    double post[3][4]={{1,0,0,0},{0,1,0,0},{0,0,1,0}};
+    if (sh.dualtex_enabled) {
+      if (g.postmtx_normalize) { refuse(); continue; }
+      for (unsigned r=0;r<3;++r)
+        for (unsigned k=0;k<4;++k) post[r][k]=c.posttransformmatrices[(g.postmtx_index+r)&63u][k];
+    }
+    // Pixel position and texel coordinate of a corner, each along x / s and along y / t.
+    struct Corner { double pixel[2], texel[2]; bool ok; };
+    const auto corner=[&](unsigned index) -> Corner {
+      if (index>=p.vertex_count) return {{0,0},{0,0},false};
+      const float* v=p.vertices.data()+std::size_t(index)*stride;
+      const float* uv=v+at/4;
+      double view[3], q[3], out[3];
+      for (unsigned r=0;r<3;++r) {
+        const auto& n=c.posnormalmatrix[r];
+        view[r]=double(n[0])*v[0]+double(n[1])*v[1]+double(n[2])*v[2]+n[3];
+      }
+      for (unsigned r=0;r<2;++r) {
+        const auto& row=c.texmatrices[3u*gen+r];
+        q[r]=double(row[0])*uv[0]+double(row[1])*uv[1]+row[2]+row[3];
+      }
+      q[2]=1;
+      for (unsigned r=0;r<3;++r) out[r]=post[r][0]*q[0]+post[r][1]*q[1]+post[r][2]*q[2]+post[r][3];
+      Corner k{{0,0},{out[0]*coord.scale_s,out[1]*coord.scale_t},std::fabs(out[2]-1)<1e-6};
+      for (unsigned a=0;a<2;++a) k.pixel[a]=(m[a][0]*view[0]+m[a][1]*view[1]+m[a][2]*view[2]+m[a][3])*p.viewport[a];
+      return k;
+    };
+    const double size[2]={double(tex.width),double(tex.height)};
+    bool whole[2]={true,true}, border[2]={false,false};   // texel by texel, inside the map; and up to the map's border
+    for (std::size_t i=0;i<count && (whole[0] || whole[1]);i+=6) {
+      const Corner first=corner(p.indices[i]);
+      double turn[2]={0,0};   // +1 or -1: the map runs along the axis or against it
+      for (unsigned j=0;j<6;++j) {
+        const Corner k=j ? corner(p.indices[i+j]) : first;
+        if (!k.ok) { whole[0]=whole[1]=false; break; }
+        for (unsigned a=0;a<2;++a) {
+          const double pixels=k.pixel[a]-first.pixel[a], texels=k.texel[a]-first.texel[a];
+          if (turn[a]==0 && std::fabs(pixels)>.5) turn[a]=pixels*texels>0 ? 1 : -1;
+          whole[a]=whole[a] && std::fabs(texels-turn[a]*pixels)<1./32 && k.texel[a]>-1./32 && k.texel[a]<size[a]+1./32;
+          border[a]=border[a] || k.texel[a]<.5 || k.texel[a]>size[a]-.5;
+        }
+      }
+    }
+    if (!whole[0] || !border[0] || sampler(map).host_address_u!=1u) readS&=std::uint8_t(~bit);
+    if (!whole[1] || !border[1] || sampler(map).host_address_v!=1u) readT&=std::uint8_t(~bit);
+  }
+  return {std::uint8_t(readS&read),std::uint8_t(readT&read)};
+}
+
+inline void clamp_maps(core::DrawPlan& p, ClampedMaps maps) {
+  for (unsigned map=0;map<8;++map) {
+    if (!((maps.s|maps.t)>>map&1u)) continue;
+    auto& s=p.texmap_mask ? p.samplers[map] : p.primary.sampler;
+    if (maps.s>>map&1u) s.host_address_u=0;
+    if (maps.t>>map&1u) s.host_address_v=0;
+  }
+}
+
 } // namespace nimbus::gxcore::pixels

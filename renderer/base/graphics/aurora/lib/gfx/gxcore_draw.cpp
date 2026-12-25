@@ -4239,18 +4239,22 @@ static GpuIndexStats g_gpuIndexStats;
 static bool record_one_plan(const core::DrawPlan& plan);
 
 bool record_plan_draw(const core::DrawPlan& plan) {
-  // With several samples per console pixel a 2D rectangle still fills whole console pixels (whole_pixel_edges).
-  if (plan.indices.size() == 6u) {
-    const auto target = get_render_target_size();
-    const auto logical = gx::logical_fb_size();
-    const bool msaa = get_sample_count() > 1u;
+  // With several samples per console pixel a 2D rectangle still fills whole console pixels (whole_pixel_edges), and a
+  // repeating map does not show its other edge at the border of a piece (whole_texel_edges).
+  const auto target = get_render_target_size();
+  const auto logical = gx::logical_fb_size();
+  const bool msaa = get_sample_count() > 1u;
+  if (target.x > logical.x || target.y > logical.y || msaa) {
     float rows[2][4];
     // (from a pixel's border to its nearest sample: half a pixel, with MSAA a sixteenth, at the internal resolution)
-    if ((target.x > logical.x || target.y > logical.y || msaa) &&
-        core::pixels::whole_pixel_edges(plan, (msaa ? 1. / 16. : .5) * logical.x / std::max(target.x, 1u), rows)) {
-      static thread_local core::DrawPlan rectangle;  // six vertices at most
+    const bool moves = plan.indices.size() == 6u &&
+                       core::pixels::whole_pixel_edges(plan, (msaa ? 1. / 16. : .5) * logical.x / std::max(target.x, 1u), rows);
+    const auto maps = core::pixels::whole_texel_edges(plan);
+    if (moves || maps) {
+      static thread_local core::DrawPlan rectangle;  // a few rectangles at most
       rectangle = plan;
-      std::memcpy(rectangle.constants.projection, rows, sizeof rows);
+      if (moves) std::memcpy(rectangle.constants.projection, rows, sizeof rows);
+      core::pixels::clamp_maps(rectangle, maps);
       return record_one_plan(rectangle);
     }
   }
