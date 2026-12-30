@@ -42,7 +42,7 @@ std::atomic<uint8_t> g_mode{uint8_t(AiMode::Off)};
 std::atomic<bool> g_hd_pack_loaded{false};
 std::atomic<uint64_t> g_generation{1};
 
-constexpr size_t kMaxPendingItems = 64u;
+constexpr size_t kMaxPendingItems = 1024u;
 #if defined(__ANDROID__)
 constexpr size_t kMaxPendingBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxCompletedBytes = 32u * 1024u * 1024u;
@@ -161,7 +161,7 @@ std::string find_external_weights(const char* env_name, const char* filename) {
 bool has_embedded_scout() { return embedded_scout_weights_data() != nullptr && embedded_scout_weights_size() >= 64u; }
 bool has_embedded_worker() { return embedded_worker_weights_data() != nullptr && embedded_worker_weights_size() >= 64u; }
 
-size_t req_bytes(const AsyncRequest& r) { return r.rgba.size() + r.partner_rgba.size(); }
+size_t req_bytes(const AsyncRequest& r) { return r.rgba.size() + r.partner_rgba.size() + r.payload_bytes; }
 size_t res_bytes(const AsyncResult& r) { return r.rgba_4x.size() + r.partner_rgba_4x.size(); }
 
 uint32_t pace_yield_us_for_device(double last_job_ms = 0.0) {
@@ -181,6 +181,23 @@ uint32_t pace_yield_us_for_device(double last_job_ms = 0.0) {
 #endif
 }
 
+#if defined(_WIN32) && defined(WEBGPU_DAWN) && defined(AURORA_DAWN_C_ABI_ONLY)
+struct NimbusDawnInstanceDescriptor {
+  WGPUChainedStruct chain;
+  uint32_t pathCount;
+  const char* const* paths;
+  void* platform;
+  uint32_t validation;
+  bool capture;
+  WGPULoggingCallbackInfo logging;
+};
+static_assert(sizeof(NimbusDawnInstanceDescriptor) == 80, "Pinned Windows MSVC Dawn descriptor ABI changed");
+static_assert(offsetof(NimbusDawnInstanceDescriptor, paths) == 24 &&
+              offsetof(NimbusDawnInstanceDescriptor, validation) == 40 &&
+              offsetof(NimbusDawnInstanceDescriptor, logging) == 48,
+              "Pinned Dawn descriptor offsets changed");
+#endif
+
 bool ensure_bg_device() {
   if (g_bg_device && g_bg_queue && g_bg_instance) return true;
   if (g_bg_device_tried) return false;
@@ -190,6 +207,23 @@ bool ensure_bg_device() {
   wgpu::InstanceDescriptor idesc{};
   idesc.requiredFeatureCount = req_inst.size();
   idesc.requiredFeatures = req_inst.data();
+#if defined(_WIN32) && defined(WEBGPU_DAWN) && defined(AURORA_DAWN_C_ABI_ONLY)
+  char systemDir[MAX_PATH]{};
+  std::string systemPath;
+  const char* systemPaths[1]{};
+  NimbusDawnInstanceDescriptor nativeDesc{};
+  const UINT systemLength = GetSystemDirectoryA(systemDir, MAX_PATH);
+  if (systemLength > 0 && systemLength < MAX_PATH) {
+    systemPath = std::string(systemDir) + "\\";
+    systemPaths[0] = systemPath.c_str();
+    nativeDesc.chain.next = nullptr;
+    nativeDesc.chain.sType = WGPUSType_DawnInstanceDescriptor;
+    nativeDesc.pathCount = 1;
+    nativeDesc.paths = systemPaths;
+    nativeDesc.validation = 2;  // dawn::native::BackendValidationLevel::Disabled
+    idesc.nextInChain = reinterpret_cast<const wgpu::ChainedStruct*>(&nativeDesc);
+  }
+#endif
   g_bg_instance = wgpu::CreateInstance(&idesc);
   if (!g_bg_instance) {
     ai_log("[ai-upscale] background wgpu::CreateInstance failed");
@@ -220,11 +254,7 @@ bool ensure_bg_device() {
 
   wgpu::BackendType preferred = webgpu::g_backendType;
   if (preferred == wgpu::BackendType::Null || preferred == wgpu::BackendType::Undefined) {
-#if defined(_WIN32)
-    preferred = wgpu::BackendType::D3D12;
-#else
     preferred = wgpu::BackendType::Vulkan;
-#endif
   }
   g_bg_adapter = request_adapter(preferred);
   if (!g_bg_adapter && preferred != wgpu::BackendType::Undefined) {
@@ -559,6 +589,27 @@ void ensure_thread_locked() {
     g_thread_started = true;
   }
 }
+
+struct WorkerThreadGuard {
+  ~WorkerThreadGuard() {
+#if defined(_WIN32)
+    std::lock_guard<std::mutex> lk(g_q_mtx);
+    g_generation.fetch_add(1u, std::memory_order_relaxed);
+    g_stop = true;
+    g_pending.clear();
+    g_pending_bytes = 0;
+    g_completed.clear();
+    g_completed_bytes = 0;
+    g_q_cv.notify_all();
+    if (g_thread_started && g_worker_thread.joinable()) {
+      g_worker_thread.detach();
+      g_thread_started = false;
+    }
+#else
+    release_shared_upscalers();
+#endif
+  }
+} g_worker_guard;
 
 }  // namespace
 

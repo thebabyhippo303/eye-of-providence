@@ -757,6 +757,8 @@ uint64_t ai_cache_key(ai_upscale::AiMode mode, uint64_t h0, uint64_t h1, uint32_
 absl::flat_hash_map<uint64_t, AiInflight> g_aiInflight;
 uint64_t g_aiNextJobId = 1;
 uint64_t g_aiLastDrainFrame = 0;
+uint64_t g_aiRetryFrame = 0;
+uint32_t g_aiRetriesThisFrame = 0;
 uint32_t gx_to_ai_format_id(uint32_t gx_fmt) {
   switch (gx_fmt) {
     case 0x06u: return 0u;  // RGBA8 -> rgba8_direct
@@ -4602,6 +4604,52 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           it->second.handle = hd; it->second.bytes = cost; it->second.pack.clear();
         } else if (failed) it->second.pack.clear();          // keep the original for good
       }
+      // Retry textures that stayed at ai_state==0u because the async queue was full on their miss frame.
+      if (ai_eligible_key && !defer_dual_ia8 && it->second.ai_state == 0u && it->second.pack.empty() &&
+          it->second.handle && it->second.handle->format == wgpu::TextureFormat::RGBA8Unorm &&
+          it->second.handle->size.width == width && it->second.handle->size.height == height) {
+        const uint64_t cf = current_frame_id();
+        if (cf != g_aiRetryFrame) { g_aiRetryFrame = cf; g_aiRetriesThisFrame = 0u; }
+        if (g_aiRetriesThisFrame < 4u) {
+          const uint32_t fmt_id = gx_to_ai_format_id(format);
+          const uint32_t bu = wrap_u <= 2u ? wrap_u : 0u;
+          const uint32_t bv = wrap_v <= 2u ? wrap_v : 0u;
+          const uint64_t ckey = ai_cache_key(cur_ai_key, content_hash, 0u, width, height, bu, bv, tex_ak_ov);
+          if (auto hit = g_aiHashCache.find(ckey); hit != g_aiHashCache.end() && hit->second.hd) {
+            hit->second.last_use = ++g_aiHashClock;
+            const auto cost = calc_texture_size(hit->second.hd->format, hit->second.hd->size.width, hit->second.hd->size.height, hit->second.hd->mipCount);
+            g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it->second.bytes + cost;
+            it->second.handle = hit->second.hd; it->second.bytes = cost; it->second.ai_state = 2u;
+          } else {
+            const auto* tlut_ptr = tlut_bytes != 0u ? static_cast<const uint8_t*>(tlut_data) : nullptr;
+            std::vector<uint8_t> raw_tex(bytes, bytes + tsize);
+            std::vector<uint8_t> raw_tlut;
+            if (tlut_ptr != nullptr && tlut_bytes != 0u) raw_tlut.assign(tlut_ptr, tlut_ptr + tlut_bytes);
+            const uint32_t f_cap = format, w_cap = width, h_cap = height, tf_cap = tlut_format, te_cap = tlut_bytes / 2u;
+            ai_upscale::AsyncRequest req{};
+            req.mode = cur_ai_key;
+            req.key = g_aiNextJobId++;
+            req.tag = content_hash;
+            req.width = width; req.height = height;
+            req.format_id = fmt_id;
+            req.alpha_kind_override = tex_ak_ov;
+            req.border_u = bu; req.border_v = bv;
+            req.payload_bytes = raw_tex.size() + raw_tlut.size();
+            req.decode_fn = [raw_tex = std::move(raw_tex), raw_tlut = std::move(raw_tlut), f_cap, w_cap, h_cap, tf_cap, te_cap](
+                                std::vector<uint8_t>& out_rgba, std::vector<uint8_t>&) -> bool {
+              out_rgba.resize(size_t(w_cap) * h_cap * 4u);
+              return ngx::decode_texture_rgba8(f_cap, w_cap, h_cap, raw_tex.data(), raw_tex.size(),
+                                               raw_tlut.empty() ? nullptr : raw_tlut.data(), tf_cap, te_cap, out_rgba.data());
+            };
+            const uint64_t jid = req.key;
+            if (ai_upscale::submit_async(std::move(req))) {
+              g_aiInflight.insert_or_assign(jid, AiInflight{key, {}, ckey, false});
+              it->second.ai_state = 1u;
+              ++g_aiRetriesThisFrame;
+            }
+          }
+        }
+      }
       if (out_key) *out_key = key;
       return it->second.handle;
     }
@@ -4725,6 +4773,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
               std::vector<uint8_t> raw_tlut;
               if (tlut != nullptr && tlut_bytes != 0u) raw_tlut.assign(tlut, tlut + tlut_bytes);
               const uint32_t f_cap = format, w_cap = width, h_cap = height, tf_cap = tlut_format, te_cap = tlut_bytes / 2u;
+              req.payload_bytes = raw_tex.size() + raw_tlut.size();
               req.decode_fn = [raw_tex = std::move(raw_tex), raw_tlut = std::move(raw_tlut), f_cap, w_cap, h_cap, tf_cap, te_cap](
                                   std::vector<uint8_t>& out_rgba, std::vector<uint8_t>&) -> bool {
                 out_rgba.resize(size_t(w_cap) * h_cap * 4u);
@@ -4900,6 +4949,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           req.alpha_kind_override = ak_ov;
           req.border_u = bu; req.border_v = bv;
           req.is_dual_ia8 = true;
+          req.payload_bytes = raw_a.size() + raw_b.size() + tlut_a.size() + tlut_b.size();
           req.decode_fn = [raw_a = std::move(raw_a), raw_b = std::move(raw_b),
                            tlut_a = std::move(tlut_a), tlut_b = std::move(tlut_b),
                            fa, fb, wa, ha, wb, hb, tfa, tfb, tea, teb](

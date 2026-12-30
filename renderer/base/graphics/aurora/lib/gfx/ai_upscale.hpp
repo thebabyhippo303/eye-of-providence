@@ -64,6 +64,7 @@ struct AsyncRequest {
   bool is_dual_ia8 = false;
   std::vector<uint8_t> rgba;         // 1x RGBA8 pixels (may be empty if decode_fn populates it)
   std::vector<uint8_t> partner_rgba; // Dual-IA8 BA 1x RGBA8 (may be empty if decode_fn populates it)
+  size_t payload_bytes = 0;          // encoded/raw bytes captured inside decode_fn (counted against pending byte cap)
   // Optional decoder executed strictly on the background worker thread (never on the render thread).
   // Capture owned data by value only; return false to skip/cancel.
   std::function<bool(std::vector<uint8_t>& out_rgba, std::vector<uint8_t>& out_partner_rgba)> decode_fn;
