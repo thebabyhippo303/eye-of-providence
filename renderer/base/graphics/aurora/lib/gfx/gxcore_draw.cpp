@@ -4609,12 +4609,14 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     // would; the CPU decodes when something here reads the RGBA8 (texture dump, lighting texture means).
     static const bool tex_dump_on = [] { const char* d = first_set(NIMBUS_DEVENV("GC_TEX_DUMP"), NIMBUS_DEVENV("SAGAS_TEX_DUMP")); return d != nullptr && *d != 0; }();
     const ai_upscale::AiMode cur_ai_decode = ai_upscale::effective_mode();
-    const bool need_cpu_for_worker =
-        (cur_ai_decode == ai_upscale::AiMode::Worker && g_texturePack.files.empty() &&
+    const bool need_cpu_for_ai =
+        ((cur_ai_decode == ai_upscale::AiMode::Worker ||
+          (cur_ai_decode == ai_upscale::AiMode::Scout && tex_ak_ov < 0)) &&
+         g_texturePack.files.empty() &&
          width >= 8u && height >= 8u &&
          width <= ai_upscale::max_dim(cur_ai_decode) && height <= ai_upscale::max_dim(cur_ai_decode) &&
          (uint64_t(width) * height) <= ai_upscale::max_pixels(cur_ai_decode));
-    const bool gpu_texdecode = tex_gpu_decode::enabled() && !tex_dump_on && !need_cpu_for_worker && !(lfx::any() && lfx::wants_tex_means());
+    const bool gpu_texdecode = tex_gpu_decode::enabled() && !tex_dump_on && !need_cpu_for_ai && !(lfx::any() && lfx::wants_tex_means());
     bool decodable;
     if (gpu_texdecode) {  // the compute pass takes whole-tile textures; anything else goes to the CPU decoder
       decoded.clear();
@@ -4696,6 +4698,10 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           sp.height = height;
           sp.format_id = gx_to_ai_format_id(format);
           sp.alpha_kind_override = tex_ak_ov;
+          if (sp.alpha_kind_override < 0 && cur_ai == ai_upscale::AiMode::Scout && !decoded.empty() &&
+              worker_v2_rt::is_specular_alpha_mask(decoded.data(), width, height)) {
+            sp.alpha_kind_override = 0;  // protect rare blended specular/cel-outline masks under Scout V2.1
+          }
           sp.border_u = wrap_u <= 2u ? wrap_u : 0u;
           sp.border_v = wrap_v <= 2u ? wrap_v : 0u;
           const uint64_t ckey = ai_cache_key(cur_ai, content_hash, 0u, width, height, sp.border_u, sp.border_v, sp.alpha_kind_override);
