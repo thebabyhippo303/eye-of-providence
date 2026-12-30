@@ -92,8 +92,8 @@ private:
                    const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
                    const CondFeatures& cond, const UpscaleParams& params,
                    uint32_t pace_yield_us, const std::function<bool()>& should_cancel);
-  bool upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
-                           std::vector<uint8_t>& out_rgba_4x, std::string* err,
+  bool upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const CondFeatures& cond,
+                           const UpscaleParams& params, std::vector<uint8_t>& out_rgba_4x, std::string* err,
                            uint32_t pace_yield_us, const std::function<bool()>& should_cancel);
   void rebuild_static_bind_groups();
 

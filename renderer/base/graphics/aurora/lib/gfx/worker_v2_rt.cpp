@@ -85,6 +85,19 @@ uint32_t f32_bits(float v) {
 
 uint32_t div_up(uint32_t a, uint32_t b) { return (a + b - 1u) / b; }
 
+int32_t border_idx_cpu(int32_t i, int32_t n, uint32_t mode) {
+  if (n <= 1) return 0;
+  if (mode == kBorderClamp) return std::clamp(i, 0, n - 1);
+  if (mode == kBorderWrap) {
+    int32_t r = i % n;
+    return r < 0 ? r + n : r;
+  }
+  const int32_t p = 2 * n;
+  int32_t r = i % p;
+  if (r < 0) r += p;
+  return r < n ? r : (p - 1 - r);
+}
+
 float silu_f(float x) { return x / (1.0f + std::exp(-x)); }
 
 void linear_cpu(const float* x, uint32_t in_dim, const float* w, const float* b, float* y, uint32_t out_dim) {
@@ -1570,8 +1583,8 @@ bool Upscaler::encode_dual_ia8(const wgpu::CommandEncoder& enc, const wgpu::Text
 }
 
 
-bool Upscaler::upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
-                                   std::vector<uint8_t>& out_rgba_4x, std::string* err,
+bool Upscaler::upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const CondFeatures& cond,
+                                   const UpscaleParams& params, std::vector<uint8_t>& out_rgba_4x, std::string* err,
                                    uint32_t pace_yield_us, const std::function<bool()>& should_cancel) {
   if (should_cancel && should_cancel()) return false;
   const uint32_t W = params.width, H = params.height;
@@ -1601,9 +1614,8 @@ bool Upscaler::upscale_single_tile(const wgpu::Instance& instance, const uint8_t
   const uint64_t rb_sz = uint64_t(bpr) * oh;
   auto rb = make_buf(device_, rb_sz, wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, "wk2-readback");
 
-  const CondFeatures cf = extract_cond_features(src_rgba, W, H, params.alpha_kind_override);
   if (!encode_impl(nullptr, &instance, &dst_tex, &rb, bpr, src_tex.CreateView(), dst_tex.CreateView(),
-                   cf, params, pace_yield_us, should_cancel)) {
+                   cond, params, pace_yield_us, should_cancel)) {
     if (err && !(should_cancel && should_cancel())) *err = "Worker V2 encode failed";
     return false;
   }
@@ -1641,10 +1653,11 @@ bool Upscaler::upscale_rgba8(const wgpu::Instance& instance, const uint8_t* src_
   if (eff_params.alpha_kind_override < 0 && is_specular_alpha_mask_impl(src_rgba, W, H)) {
     eff_params.alpha_kind_override = 0;
   }
+  const CondFeatures full_cond = extract_cond_features(src_rgba, W, H, eff_params.alpha_kind_override);
   const uint32_t kTileCore = 256u;
-  constexpr uint32_t kTilePad = 16u;
+  constexpr uint32_t kTilePad = 16u;  // multiple of 8: preserves 4x4/8x8 CMPR block phase!
   if (W <= kTileCore && H <= kTileCore) {
-    return upscale_single_tile(instance, src_rgba, eff_params, out_rgba_4x, err, pace_yield_us, should_cancel);
+    return upscale_single_tile(instance, src_rgba, full_cond, eff_params, out_rgba_4x, err, pace_yield_us, should_cancel);
   }
 
   const uint32_t ow = W * 4u, oh = H * 4u;
@@ -1652,25 +1665,26 @@ bool Upscaler::upscale_rgba8(const wgpu::Instance& instance, const uint8_t* src_
   std::vector<uint8_t> tile_in, tile_out;
   for (uint32_t ty = 0; ty < H; ty += kTileCore) {
     const uint32_t core_h = std::min(kTileCore, H - ty);
-    const uint32_t y0 = (ty >= kTilePad) ? (ty - kTilePad) : 0u;
-    const uint32_t y1 = std::min(H, ty + core_h + kTilePad);
-    const uint32_t th = y1 - y0;
+    const uint32_t th = core_h + 2u * kTilePad;
     for (uint32_t tx = 0; tx < W; tx += kTileCore) {
       if (should_cancel && should_cancel()) return false;
       const uint32_t core_w = std::min(kTileCore, W - tx);
-      const uint32_t x0 = (tx >= kTilePad) ? (tx - kTilePad) : 0u;
-      const uint32_t x1 = std::min(W, tx + core_w + kTilePad);
-      const uint32_t tw = x1 - x0;
+      const uint32_t tw = core_w + 2u * kTilePad;
       tile_in.resize(size_t(tw) * th * 4u);
       for (uint32_t y = 0; y < th; ++y) {
-        std::memcpy(tile_in.data() + size_t(y) * tw * 4u,
-                    src_rgba + (size_t(y0 + y) * W + x0) * 4u, size_t(tw) * 4u);
+        const uint32_t sy = uint32_t(border_idx_cpu(int32_t(ty) - int32_t(kTilePad) + int32_t(y), int32_t(H), eff_params.border_v));
+        for (uint32_t x = 0; x < tw; ++x) {
+          const uint32_t sx = uint32_t(border_idx_cpu(int32_t(tx) - int32_t(kTilePad) + int32_t(x), int32_t(W), eff_params.border_u));
+          std::memcpy(tile_in.data() + (size_t(y) * tw + x) * 4u,
+                      src_rgba + (size_t(sy) * W + sx) * 4u, 4u);
+        }
       }
       UpscaleParams tp = eff_params;
       tp.width = tw; tp.height = th;
-      if (!upscale_single_tile(instance, tile_in.data(), tp, tile_out, err, pace_yield_us, should_cancel)) return false;
-      const uint32_t crop_x = (tx - x0) * 4u;
-      const uint32_t crop_y = (ty - y0) * 4u;
+      tp.border_u = kBorderClamp; tp.border_v = kBorderClamp;
+      if (!upscale_single_tile(instance, tile_in.data(), full_cond, tp, tile_out, err, pace_yield_us, should_cancel)) return false;
+      const uint32_t crop_x = kTilePad * 4u;
+      const uint32_t crop_y = kTilePad * 4u;
       const uint32_t copy_w = core_w * 4u;
       const uint32_t copy_h = core_h * 4u;
       for (uint32_t y = 0; y < copy_h; ++y) {

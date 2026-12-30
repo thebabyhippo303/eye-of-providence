@@ -71,6 +71,19 @@ uint32_t f32_bits(float v) {
 
 uint32_t div_up(uint32_t a, uint32_t b) { return (a + b - 1u) / b; }
 
+int32_t border_idx_cpu(int32_t i, int32_t n, uint32_t mode) {
+  if (n <= 1) return 0;
+  if (mode == kBorderClamp) return std::clamp(i, 0, n - 1);
+  if (mode == kBorderWrap) {
+    int32_t r = i % n;
+    return r < 0 ? r + n : r;
+  }
+  const int32_t p = 2 * n;
+  int32_t r = i % p;
+  if (r < 0) r += p;
+  return r < n ? r : (p - 1 - r);
+}
+
 void scout_log(const char* fmt, ...) {
   char buf[512];
   va_list ap;
@@ -1232,30 +1245,48 @@ bool Upscaler::upscale_rgba8(const wgpu::Instance& instance, const uint8_t* src_
     return upscale_single_tile(instance, src_rgba, params, out_rgba_4x, err, pace_yield_us, should_cancel);
   }
 
+  // Resolve whole-image alpha_kind once so opaque & cutout tiles on a large atlas share identical conditioning.
+  UpscaleParams eff_params = params;
+  if (eff_params.alpha_kind_override < 0) {
+    uint8_t mn = 255u, mx = 0u;
+    bool any_mid = false;
+    const size_t npix = size_t(W) * H;
+    for (size_t i = 0; i < npix; ++i) {
+      const uint8_t a = src_rgba[i * 4u + 3u];
+      if (a < mn) mn = a;
+      if (a > mx) mx = a;
+      if (a > 1u && a < 254u) any_mid = true;
+    }
+    if (mn == 255u) eff_params.alpha_kind_override = 0;
+    else if (mn == mx) eff_params.alpha_kind_override = (mn == 0u) ? 3 : 4;
+    else eff_params.alpha_kind_override = any_mid ? 2 : 1;
+  }
+
   const uint32_t ow = W * 4u, oh = H * 4u;
   out_rgba_4x.assign(size_t(ow) * oh * 4u, 0u);
   std::vector<uint8_t> tile_in, tile_out;
   for (uint32_t ty = 0; ty < H; ty += kTileCore) {
     const uint32_t core_h = std::min(kTileCore, H - ty);
-    const uint32_t y0 = (ty >= kTilePad) ? (ty - kTilePad) : 0u;
-    const uint32_t y1 = std::min(H, ty + core_h + kTilePad);
-    const uint32_t th = y1 - y0;
+    const uint32_t th = core_h + 2u * kTilePad;
     for (uint32_t tx = 0; tx < W; tx += kTileCore) {
       if (should_cancel && should_cancel()) return false;
       const uint32_t core_w = std::min(kTileCore, W - tx);
-      const uint32_t x0 = (tx >= kTilePad) ? (tx - kTilePad) : 0u;
-      const uint32_t x1 = std::min(W, tx + core_w + kTilePad);
-      const uint32_t tw = x1 - x0;
+      const uint32_t tw = core_w + 2u * kTilePad;
       tile_in.resize(size_t(tw) * th * 4u);
       for (uint32_t y = 0; y < th; ++y) {
-        std::memcpy(tile_in.data() + size_t(y) * tw * 4u,
-                    src_rgba + (size_t(y0 + y) * W + x0) * 4u, size_t(tw) * 4u);
+        const uint32_t sy = uint32_t(border_idx_cpu(int32_t(ty) - int32_t(kTilePad) + int32_t(y), int32_t(H), eff_params.border_v));
+        for (uint32_t x = 0; x < tw; ++x) {
+          const uint32_t sx = uint32_t(border_idx_cpu(int32_t(tx) - int32_t(kTilePad) + int32_t(x), int32_t(W), eff_params.border_u));
+          std::memcpy(tile_in.data() + (size_t(y) * tw + x) * 4u,
+                      src_rgba + (size_t(sy) * W + sx) * 4u, 4u);
+        }
       }
-      UpscaleParams tp = params;
+      UpscaleParams tp = eff_params;
       tp.width = tw; tp.height = th;
+      tp.border_u = kBorderClamp; tp.border_v = kBorderClamp;
       if (!upscale_single_tile(instance, tile_in.data(), tp, tile_out, err, pace_yield_us, should_cancel)) return false;
-      const uint32_t crop_x = (tx - x0) * 4u;
-      const uint32_t crop_y = (ty - y0) * 4u;
+      const uint32_t crop_x = kTilePad * 4u;
+      const uint32_t crop_y = kTilePad * 4u;
       const uint32_t copy_w = core_w * 4u;
       const uint32_t copy_h = core_h * 4u;
       for (uint32_t y = 0; y < copy_h; ++y) {
