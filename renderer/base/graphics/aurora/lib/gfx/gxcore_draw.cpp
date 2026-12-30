@@ -692,10 +692,11 @@ const wgpu::BindGroupLayout& texture_bind_group_layout(uint32_t used_mask = 1) {
 struct TextureKey {
   uint64_t content_hash = 0;
   std::array<uint32_t, 8> source{};  // address, size, format, width, height, TLUT address / format / entries
+  uint8_t ai_ak_tag = 0;             // 0 = AI off, 1 = AI ak_override 0 (non-coverage/opaque), 2 = AI ak_override -1 (auto/coverage)
   bool operator==(const TextureKey&) const = default;
   template <typename H>
   friend H AbslHashValue(H h, const TextureKey& k) {
-    return H::combine(std::move(h), k.content_hash, k.source);
+    return H::combine(std::move(h), k.content_hash, k.source, k.ai_ak_tag);
   }
 };
 // Multiple valid palette/content variants can share a guest address. Evicting
@@ -4436,11 +4437,44 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     case 2u: a0_passes = c0_pass != c1_pass; break;  // XOR
     default: a0_passes = c0_pass == c1_pass; break;  // XNOR
   }
-  const bool real_blend = (plan.pipeline.blend_subtract != 0u) ||
-                          (plan.pipeline.blend_enable != 0u && !(plan.pipeline.src_factor == 1u && plan.pipeline.dst_factor == 0u));
-  const bool draw_uses_alpha_trans = (!a0_passes) || real_blend;
-  const int32_t draw_ak_override = draw_uses_alpha_trans ? -1 : 0;  // opaque 3D meshes: never cutout-hide matte/specular A==0 pixels!
-  const auto texture_for = [&](const core::PlanTexture& map, uint32_t wrap_u = 0u, uint32_t wrap_v = 0u, bool defer_dual_ia8 = false, TextureKey* out_key = nullptr) -> TextureHandle {
+  const bool blend_reads_src_alpha =
+      (plan.pipeline.blend_enable != 0u) &&
+      (plan.pipeline.src_factor == 4u || plan.pipeline.src_factor == 5u ||
+       plan.pipeline.dst_factor == 4u || plan.pipeline.dst_factor == 5u);
+  const bool pe_reads_src_alpha = (!a0_passes) || blend_reads_src_alpha;
+  // Exact per-texmap GX TEV TEXA routing: track whether raw texel alpha of texmap t (accounting for tex_swap)
+  // flows through TEV alpha combiners into final prev.a (the only alpha PE alpha-compare and blending read).
+  // When raw texel alpha never reaches PE (opaque draw, fade-in via RASA/KONSTA alpha, or TEXA routed only to
+  // TEV color_in for specular/ink/env-map masking), pass ak_override=0 so matte A<=1 artwork is never blackened.
+  const auto texmap_ak_override = [&](uint32_t target_tm) -> int32_t {
+    if (!pe_reads_src_alpha) return 0;
+    const auto& sh = plan.pipeline.shader;
+    if (sh.tev_valid == 0u) return -1;
+    const uint32_t nstages = std::min<uint32_t>(sh.num_tev_stages, core::kMaxTevStages);
+    uint8_t carry_a = 0u;  // bits 0..3: prev.a, c0.a, c1.a, c2.a carry raw alpha from target_tm
+    for (uint32_t s = 0u; s < nstages; ++s) {
+      const auto& st = sh.tev_stages[s];
+      const bool samples_t =
+          (st.tevorders_enable != 0u) && (target_tm == 0xFFu || st.tevorders_texmap == target_tm);
+      const bool swap_a_is_raw_a = (st.tex_swap[3] & 3u) == 3u;
+      const bool reads_tex_a =
+          (st.ac_a == 4u || st.ac_b == 4u || st.ac_c == 4u || st.ac_d == 4u);
+      bool out_carries = samples_t && swap_a_is_raw_a && reads_tex_a;
+      if (!out_carries) {
+        for (uint8_t asel : {st.ac_a, st.ac_b, st.ac_c, st.ac_d}) {
+          if (asel < 4u && (carry_a & (1u << asel)) != 0u) {
+            out_carries = true;
+            break;
+          }
+        }
+      }
+      const uint8_t adst = st.ac_dest & 3u;
+      if (out_carries) carry_a |= uint8_t(1u << adst);
+      else carry_a &= uint8_t(~(1u << adst));
+    }
+    return (carry_a & 1u) != 0u ? -1 : 0;
+  };
+  const auto texture_for = [&](const core::PlanTexture& map, uint32_t wrap_u = 0u, uint32_t wrap_v = 0u, bool defer_dual_ia8 = false, TextureKey* out_key = nullptr, int32_t tex_ak_ov = 0) -> TextureHandle {
     const uint32_t address = map.address, size = map.size, format = map.format, width = map.width, height = map.height;
     const void* const data = map.data;
     const uint32_t available = map.available;
@@ -4528,9 +4562,17 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     // content: the producer's texel hash when it has one (0 = hash here), with the palette bytes folded in
     uint64_t content_hash = known_hash != 0u ? known_hash : XXH3_64bits(bytes, tsize);
     if (tlut_bytes != 0u) content_hash = XXH3_64bits_withSeed(tlut_data, tlut_bytes, content_hash);
+    const ai_upscale::AiMode cur_ai_key = ai_upscale::effective_mode();
+    const bool ai_eligible_key =
+        (cur_ai_key != ai_upscale::AiMode::Off && g_texturePack.files.empty() &&
+         width >= 8u && height >= 8u &&
+         width <= ai_upscale::max_dim(cur_ai_key) && height <= ai_upscale::max_dim(cur_ai_key) &&
+         (uint64_t(width) * height) <= ai_upscale::max_pixels(cur_ai_key));
+    const uint8_t ai_ak_tag = ai_eligible_key ? (tex_ak_ov == 0 ? 1u : 2u) : 0u;
     const TextureKey key{content_hash,
                          {address, tsize, format, width, height, tlut_bytes ? tlut_address : 0u,
-                          tlut_bytes ? tlut_format : 0u, tlut_bytes ? tlut_entries : 0u}};
+                          tlut_bytes ? tlut_format : 0u, tlut_bytes ? tlut_entries : 0u},
+                         ai_ak_tag};
     if (const auto it = g_textureCache.find(key); it != g_textureCache.end()) {
       ++g_textureCacheStats.hits;
       it->second.last_use=++g_textureCacheClock;
@@ -4647,7 +4689,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           sp.width = width;
           sp.height = height;
           sp.format_id = gx_to_ai_format_id(format);
-          sp.alpha_kind_override = draw_ak_override;
+          sp.alpha_kind_override = tex_ak_ov;
           sp.border_u = wrap_u <= 2u ? wrap_u : 0u;
           sp.border_v = wrap_v <= 2u ? wrap_v : 0u;
           const uint64_t ckey = ai_cache_key(cur_ai, content_hash, 0u, width, height, sp.border_u, sp.border_v, sp.alpha_kind_override);
@@ -4732,7 +4774,8 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   };
   if (textured && plan.texmap_mask == 0u) {
     if (!plan.primary.valid) return true;  // the shader samples a texture the plan does not name: not drawable
-    const TextureHandle tex = texture_for(plan.primary, plan.primary.sampler.host_address_u, plan.primary.sampler.host_address_v);
+    const int32_t primary_ak_ov = texmap_ak_override(plan.pipeline.shader.tev_valid != 0u ? 0xFFu : 0u);
+    const TextureHandle tex = texture_for(plan.primary, plan.primary.sampler.host_address_u, plan.primary.sampler.host_address_v, false, nullptr, primary_ak_ov);
     if (!tex) return true;  // no texels (unresolved data, a CI texture without palette): not drawable
     heldSamplers.push_back(sampler_ref(sampler_from_plan(plan.primary.sampler)));
     push_entry(TexEntry{.binding = 0, .textureView = tex->sampleTextureView.Get()});
@@ -4761,12 +4804,22 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     }
     TextureKey slot_keys[8]{};
     TextureHandle slot_tex[8]{};
+    int32_t slot_ak_ov[8]{};
+    for (uint32_t rest = plan.texmap_mask & 0xFFu; rest != 0u; rest &= rest - 1u) {
+      const auto t = static_cast<uint32_t>(std::countr_zero(rest));
+      if (dual_partner[t] >= 0) {
+        const uint32_t p = uint32_t(dual_partner[t]);
+        slot_ak_ov[t] = (texmap_ak_override(t) == 0 && texmap_ak_override(p) == 0) ? 0 : -1;
+      } else {
+        slot_ak_ov[t] = texmap_ak_override(t);
+      }
+    }
     bool ok = true;
     for (uint32_t rest = plan.texmap_mask & 0xFFu; rest != 0u; rest &= rest - 1u) {
       const auto t = static_cast<uint32_t>(std::countr_zero(rest));
       const core::PlanTexture& pt = plan.textures[t];
       const bool is_dual = dual_partner[t] >= 0;
-      TextureHandle tex = pt.valid ? texture_for(pt, plan.samplers[t].host_address_u, plan.samplers[t].host_address_v, is_dual, &slot_keys[t]) : TextureHandle{};
+      TextureHandle tex = pt.valid ? texture_for(pt, plan.samplers[t].host_address_u, plan.samplers[t].host_address_v, is_dual, &slot_keys[t], slot_ak_ov[t]) : TextureHandle{};
       if (!tex) {
         ok = false;
         break;
@@ -4798,7 +4851,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
         scout_v21::UpscaleParams sp{};
         sp.width = pt.width; sp.height = pt.height;
         sp.format_id = gx_to_ai_format_id(pt.format);
-        sp.alpha_kind_override = draw_ak_override;
+        sp.alpha_kind_override = slot_ak_ov[a];
         sp.border_u = plan.samplers[a].host_address_u <= 2u ? plan.samplers[a].host_address_u : 0u;
         sp.border_v = plan.samplers[a].host_address_v <= 2u ? plan.samplers[a].host_address_v : 0u;
         const uint64_t ckey = ai_cache_key(cur_ai_dual, slot_keys[a].content_hash, slot_keys[b].content_hash, pt.width, pt.height, sp.border_u, sp.border_v, sp.alpha_kind_override);
