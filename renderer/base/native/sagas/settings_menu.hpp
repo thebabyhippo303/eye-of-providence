@@ -24,6 +24,7 @@
 #include <imgui.h>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 #include <imgui_internal.h>   // b13: every platform (the chase-camera stepper's key ownership); was Android-only
 #include <aurora/aurora.h>
 #include <aurora/imgui.h>
@@ -398,43 +399,54 @@ struct SettingsMenu {
   if(s==input::System::GBA){const char* p=std::getenv("NIMBUS_AGB_PACK");return p&&*p&&std::strcmp(p,"none")!=0&&agb_pack_scale()>0u;}
   return aurora::gfx::gxcore::has_texture_pack()||aurora::gfx::gxcore::texture_pack_info().textures>0;
  }
+ std::function<void()> on_ai_cache_flush;
+ void flush_ai_caches(){aurora::gfx::gxcore::flush_texture_cache();if(on_ai_cache_flush)on_ai_cache_flush();}
+ bool live_ai_supported()const{
+  const auto s=sys();
+  if(s==input::System::GC)return true;
+#if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE
+  if(s==input::System::PSP)return true;
+#endif
+#if defined(NIMBUS_PS2_GS) && NIMBUS_PS2_GS
+  if(s==input::System::PS2)return true;
+#endif
+  return false;
+ }
  void apply_ai_mode(){
   namespace ai=aurora::gfx::ai_upscale;
-  namespace gx=aurora::gfx::gxcore;
   const bool pack=hd_pack_loaded_now();
   ai::set_hd_pack_loaded(pack);
-  const bool gc=(sys()==input::System::GC);
+  const bool ai_ok=live_ai_supported();
   const int saved=std::clamp(settings.get("ai_mode",0),0,2);
-  ai::AiMode want=(!gc||look==Look::Classic||pack)?ai::AiMode::Off:ai::AiMode(saved);
+  ai::AiMode want=(!ai_ok||look==Look::Classic||pack)?ai::AiMode::Off:ai::AiMode(saved);
   const ai::AiMode prev=ai::effective_mode();
   if(!ai::set_mode(want))want=ai::AiMode::Off;
-  if(ai::effective_mode()!=prev)gx::flush_texture_cache();
+  if(ai::effective_mode()!=prev)flush_ai_caches();
  }
  // ---- AI (Live Real-Time Upscaling: Scout V2.1 / Worker V2, mutually exclusive, locked off when an HD pack is loaded) ----
  void page_ai(){
   using namespace nui;
   namespace ai=aurora::gfx::ai_upscale;
-  namespace gx=aurora::gfx::gxcore;
   const bool pack=hd_pack_loaded_now();
   ai::set_hd_pack_loaded(pack);
-  const bool gc=(sys()==input::System::GC);
+  const bool ai_ok=live_ai_supported();
   head("LIVE AI UPSCALING");
   if(pack)note("Locked off because an HD texture pack is already loaded for this game. Unlink the HD texture pack in the launcher and restart to use live AI upscaling.",kGold);
-  else if(!gc)note("Live AI upscaling runs on the GameCube renderer. On this console, use an HD texture pack from APIS Pack Forge.");
+  else if(!ai_ok)note("Live AI upscaling runs on GameCube, PSP, and PS2. On this console, use an HD texture pack from APIS Pack Forge.");
   else note("Mutually exclusive real-time 4x texture upscalers. Both start off and stay off whenever an HD texture pack is loaded.");
   const bool scout_avail=ai::available(ai::AiMode::Scout);
   const bool worker_avail=ai::available(ai::AiMode::Worker);
-  const ai::AiMode eff=(gc&&!pack)?ai::effective_mode():ai::AiMode::Off;
+  const ai::AiMode eff=(ai_ok&&!pack)?ai::effective_mode():ai::AiMode::Off;
   bool scout_on=(eff==ai::AiMode::Scout);
   bool worker_on=(eff==ai::AiMode::Worker);
-  const bool scout_dis=pack||!gc||!scout_avail;
-  const bool worker_dis=pack||!gc||!worker_avail;
+  const bool scout_dis=pack||!ai_ok||!scout_avail;
+  const bool worker_dis=pack||!ai_ok||!worker_avail;
   const char* scout_sub=pack?"Locked off while an HD texture pack is loaded"
-   :!gc?"Available on GameCube"
+   :!ai_ok?"Available on GameCube, PSP, and PS2"
    :!scout_avail?"Scout V2.1 weights are not available in this build"
    :"Lightweight real-time 4x (~380K weights) for handhelds, iGPUs, and everyday GPUs";
   const char* worker_sub=pack?"Locked off while an HD texture pack is loaded"
-   :!gc?"Available on GameCube"
+   :!ai_ok?"Available on GameCube, PSP, and PS2"
    :!worker_avail?"Worker V2 weights are not available in this build"
    :"Higher-quality real-time 4x (~4.09M weights) for fast discrete GPUs (e.g. RTX 5070)";
   if(toggle_row("##ai_scout",kIcSpark,"APIS Scout V2.1 (4x)",scout_sub,&scout_on,kNow,scout_dis)){
@@ -442,7 +454,7 @@ struct SettingsMenu {
    settings.set("ai_mode",int(next));
    if(look==Look::Classic&&next!=ai::AiMode::Off)look=Look::Settings;
    const bool ok=ai::set_mode(look==Look::Classic?ai::AiMode::Off:next);
-   gx::flush_texture_cache();
+   flush_ai_caches();
    show_toast(ok?std::string("AI - ")+ai::mode_name(ai::effective_mode()):"Could not enable APIS Scout V2.1");
   }
   if(toggle_row("##ai_worker",kIcBolt,"APIS Worker V2 (4x)",worker_sub,&worker_on,kNow,worker_dis)){
@@ -450,16 +462,16 @@ struct SettingsMenu {
    settings.set("ai_mode",int(next));
    if(look==Look::Classic&&next!=ai::AiMode::Off)look=Look::Settings;
    const bool ok=ai::set_mode(look==Look::Classic?ai::AiMode::Off:next);
-   gx::flush_texture_cache();
+   flush_ai_caches();
    show_toast(ok?std::string("AI - ")+ai::mode_name(ai::effective_mode()):"Could not enable APIS Worker V2");
   }
   const char* active_str=pack?"Off (HD pack loaded)"
-   :!gc?"Unavailable on this console"
+   :!ai_ok?"Unavailable on this console"
    :(look==Look::Classic&&settings.get("ai_mode",0)!=0)?"Off (Classic graphics)"
    :ai::mode_name(eff);
   const Stat st[]={{"Active AI",active_str}};
   stat_card(st,1);
-  if(gc&&!pack&&!nui::S().touch)note("F9 cycles Off, Scout V2.1, Worker V2, and Off while you play.",kText3);
+  if(ai_ok&&!pack&&!nui::S().touch)note("F9 cycles Off, Scout V2.1, Worker V2, and Off while you play.",kText3);
  }
  // GBA: the linked asset pack has one size (its map header's scale, 1-8); the picked tier never exceeds it, Auto follows the internal resolution.
  // The linked pack's tier folders (1x..8x holding map.nagbmap or pack.bin), or the one map/pack in the folder: scales, ascending.

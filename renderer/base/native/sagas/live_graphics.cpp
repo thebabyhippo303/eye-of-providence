@@ -627,7 +627,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   if(k.scancode==SDL_SCANCODE_F9&&!k.repeat){
    namespace ai=aurora::gfx::ai_upscale;
    if(menu.hd_pack_loaded_now()){ai::set_hd_pack_loaded(true);menu.show_toast("AI upscaling is locked off while an HD texture pack is loaded");return true;}
-   if(menu.sys()!=s::input::System::GC){menu.show_toast("Live AI upscaling is available on GameCube");return true;}
+   if(!menu.live_ai_supported()){menu.show_toast("Live AI upscaling is available on GameCube, PSP, and PS2");return true;}
    const ai::AiMode cur=ai::effective_mode();
    ai::AiMode next=ai::AiMode::Off;
    if(cur==ai::AiMode::Off)next=ai::available(ai::AiMode::Scout)?ai::AiMode::Scout:(ai::available(ai::AiMode::Worker)?ai::AiMode::Worker:ai::AiMode::Off);
@@ -636,7 +636,7 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
    menu.look=s::SettingsMenu::Look::Settings;
    menu.settings.set("ai_mode",int(next));
    ai::set_mode(next);
-   aurora::gfx::gxcore::flush_texture_cache();
+   menu.flush_ai_caches();
    menu.show_toast(std::string("AI - ")+ai::mode_name(ai::effective_mode()));
    return true;}
   if(action=="texture_pack"){menu.look=s::SettingsMenu::Look::Settings;const bool on=!aurora::gfx::gxcore::texture_pack_enabled();menu.settings.set("texture_pack",on?1:0);aurora::gfx::gxcore::set_texture_pack_enabled(on);menu.show_toast("Textures - "+menu.graphics_summary());return true;}
@@ -2445,7 +2445,14 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   // settings still enable any of these diagnostics.
   hud.fps = hud.speed = hud.maximum = hud.load = false;
 #endif
-  hud.load_settings(user);menu.init(output,graphics_backend_name(c.desiredBackend),&controls,&hud,&internal_scale);NIMBUS_PSP_TEXT_SETTINGS_READY NIMBUS_PS2_SETTINGS_READY if(msaa_migrated)menu.show_toast("Antialiasing updated to a supported setting");   /* 2.2 MENU: no graphics-backend toast: there is no backend choice (Vulkan only); backend_reset only cleans an old key */if(const char* mv=std::getenv("NIMBUS_MOVIES");mv&&*mv)movies.load_pack(mv);pthread_setname_np(pthread_self(),"sagas-gpu");nimbus_pin_thread_from_env("NIMBUS_PIN_GPU");
+  hud.load_settings(user);menu.on_ai_cache_flush=[this]{
+#if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE
+   psp_graphics.clear_ai_cache();
+#endif
+#if defined(NIMBUS_PS2_GS) && NIMBUS_PS2_GS
+   ps2_graphics.clear_ai_cache();
+#endif
+  };menu.init(output,graphics_backend_name(c.desiredBackend),&controls,&hud,&internal_scale);NIMBUS_PSP_TEXT_SETTINGS_READY NIMBUS_PS2_SETTINGS_READY if(msaa_migrated)menu.show_toast("Antialiasing updated to a supported setting");   /* 2.2 MENU: no graphics-backend toast: there is no backend choice (Vulkan only); backend_reset only cleans an old key */if(const char* mv=std::getenv("NIMBUS_MOVIES");mv&&*mv)movies.load_pack(mv);pthread_setname_np(pthread_self(),"sagas-gpu");nimbus_pin_thread_from_env("NIMBUS_PIN_GPU");
   {std::lock_guard lock(mutex);ready=true;}initialized.notify_one();
   init_input();apply_saved_input();
   // Internal resolution: the EFB renders at 640x480 times this factor; GX
