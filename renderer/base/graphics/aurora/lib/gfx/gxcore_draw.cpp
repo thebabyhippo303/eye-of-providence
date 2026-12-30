@@ -4738,6 +4738,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
             sfit->second = AiSlotSeen{ai_cur_f, content_hash};
           }
         }
+        if (is_streaming_fmv) ai_st = 2u;  // never retry streaming FMV frames via ai_state==0u on field 2
         const bool want_ai = cur_ai != ai_upscale::AiMode::Off && g_texturePack.files.empty() &&
                              pending_pack.empty() && !is_streaming_fmv && handle &&
                              handle->format == wgpu::TextureFormat::RGBA8Unorm &&
