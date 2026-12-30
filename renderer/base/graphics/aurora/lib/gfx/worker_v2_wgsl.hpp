@@ -1488,8 +1488,6 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   var out_a = clamp(opacity, 0.0, 1.0);
   if (u.is_const_a != 0u || u.ak == 4u) {
     out_a = info.y;
-  } else if (u.ak == 0u) {
-    out_a = 1.0;
   } else if (u.ak == 5u) {
     let thr = 128.0 / 255.0;
     out_a = select(min(opacity, 127.0 / 255.0), max(opacity, thr), info.y >= thr);

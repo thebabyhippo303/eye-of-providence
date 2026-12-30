@@ -149,6 +149,95 @@ wgpu::ComputePipeline make_pipe(const wgpu::Device& dev, const wgpu::BindGroupLa
   return dev.CreateComputePipeline(&cpd);
 }
 
+bool is_specular_alpha_mask(const uint8_t* src_rgba, uint32_t W, uint32_t H) {
+  if (!src_rgba || W == 0u || H == 0u) return false;
+  const size_t npix = size_t(W) * H;
+  uint8_t mn = 255u, mx = 0u;
+  size_t n0 = 0, n_hi = 0;
+  double s0[3]{}, ss0[3]{};
+  for (size_t i = 0; i < npix; ++i) {
+    const uint8_t a = src_rgba[i * 4u + 3u];
+    if (a < mn) mn = a;
+    if (a > mx) mx = a;
+    if (a >= 220u) ++n_hi;
+    if (a <= 1u) {
+      ++n0;
+      for (int c = 0; c < 3; ++c) {
+        const double v = double(src_rgba[i * 4u + c]);
+        s0[c] += v;
+        ss0[c] += v * v;
+      }
+    }
+  }
+  if (mn > 1u || mn == mx || n0 < 16u) return false;
+  double std0_max = 0.0, mean0 = 0.0;
+  for (int c = 0; c < 3; ++c) {
+    const double m = s0[c] / double(n0);
+    mean0 += m;
+    const double var = std::max(0.0, ss0[c] / double(n0) - m * m);
+    std0_max = std::max(std0_max, std::sqrt(var));
+  }
+  mean0 /= 3.0;
+  if (mx < 220u && (std0_max > 6.0 || mean0 > 12.0)) return true;
+  const double frac_hi = double(n_hi) / double(npix);
+  if (frac_hi >= 0.25 || W < 5u || H < 5u) return false;
+  std::vector<uint8_t> deep(npix, 0u);
+  size_t n_deep = 0;
+  double ds[3]{}, dss[3]{};
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      bool ok = true;
+      for (int dy = -2; dy <= 2 && ok; ++dy) {
+        const uint32_t yy = uint32_t(std::clamp(int(y) + dy, 0, int(H) - 1));
+        for (int dx = -2; dx <= 2; ++dx) {
+          const uint32_t xx = uint32_t(std::clamp(int(x) + dx, 0, int(W) - 1));
+          if (src_rgba[(size_t(yy) * W + xx) * 4u + 3u] > 1u) { ok = false; break; }
+        }
+      }
+      if (ok) {
+        const size_t idx = size_t(y) * W + x;
+        deep[idx] = 1u;
+        ++n_deep;
+        for (int c = 0; c < 3; ++c) {
+          const double v = double(src_rgba[idx * 4u + c]);
+          ds[c] += v;
+          dss[c] += v * v;
+        }
+      }
+    }
+  }
+  if (n_deep < 16u) return false;
+  double dstd_max = 0.0;
+  for (int c = 0; c < 3; ++c) {
+    const double m = ds[c] / double(n_deep);
+    const double var = std::max(0.0, dss[c] / double(n_deep) - m * m);
+    dstd_max = std::max(dstd_max, std::sqrt(var));
+  }
+  if (dstd_max <= 14.0) return false;
+  size_t n_pairs = 0, n_edges = 0;
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      const size_t idx = size_t(y) * W + x;
+      if (!deep[idx]) continue;
+      if (x + 1u < W && deep[idx + 1u]) {
+        ++n_pairs;
+        const int dr = std::abs(int(src_rgba[(idx + 1u) * 4u + 0u]) - int(src_rgba[idx * 4u + 0u]));
+        const int dg = std::abs(int(src_rgba[(idx + 1u) * 4u + 1u]) - int(src_rgba[idx * 4u + 1u]));
+        const int db = std::abs(int(src_rgba[(idx + 1u) * 4u + 2u]) - int(src_rgba[idx * 4u + 2u]));
+        if (std::max({dr, dg, db}) >= 18) ++n_edges;
+      }
+      if (y + 1u < H && deep[idx + W]) {
+        ++n_pairs;
+        const int dr = std::abs(int(src_rgba[(idx + W) * 4u + 0u]) - int(src_rgba[idx * 4u + 0u]));
+        const int dg = std::abs(int(src_rgba[(idx + W) * 4u + 1u]) - int(src_rgba[idx * 4u + 1u]));
+        const int db = std::abs(int(src_rgba[(idx + W) * 4u + 2u]) - int(src_rgba[idx * 4u + 2u]));
+        if (std::max({dr, dg, db}) >= 18) ++n_edges;
+      }
+    }
+  }
+  return n_pairs > 0 && (double(n_edges) / double(n_pairs)) > 0.015;
+}
+
 CondFeatures extract_from_rgba_impl(const uint8_t* src_rgba, uint32_t W, uint32_t H, int32_t alpha_kind_override) {
   CondFeatures out{};
   if (!src_rgba || W == 0u || H == 0u) return out;
@@ -169,6 +258,8 @@ CondFeatures extract_from_rgba_impl(const uint8_t* src_rgba, uint32_t W, uint32_
     out.ak = 0u;
   } else if (mn == mx) {
     out.ak = 4u;
+  } else if (is_specular_alpha_mask(src_rgba, W, H)) {
+    out.ak = 0u;
   } else {
     out.ak = any_mid ? 2u : 1u;
   }
