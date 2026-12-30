@@ -1047,21 +1047,14 @@ bool initialize(AuroraBackend auroraBackend) {
   {
     // 2.1 (SLUS21678 only, 2026-11-13): Dawn lists an experimental feature (FramebufferFetch, asked for below for that game on a device
     // without dual-source blending) only on an adapter that was asked for with allow_unsafe_apis. The device has always had that toggle;
-    // every other game's adapter request is unchanged.
-    static const char* const kBt3AdapterToggles[] = {"allow_unsafe_apis"};
-    wgpu::DawnTogglesDescriptor bt3AdapterToggles;
-    bt3AdapterToggles.enabledToggleCount = 1;
-    bt3AdapterToggles.enabledToggles = kBt3AdapterToggles;
-    bool bt3FetchAdapter = false;
-#ifdef NIMBUS_PS2_GS
-    {
-      const char* gid = std::getenv("NIMBUS_GAME_ID");
-      const char* sw = NIMBUS_DEVENV("GSCORE_BT3_FETCH");
-      bt3FetchAdapter = gid && std::string_view(gid) == "SLUS21678" && !(sw && sw[0] == '0');
-    }
-#endif
+    // Enable allow_unsafe_apis on adapter request too so Dawn Vulkan Compatibility mode exposes
+    // ShaderF16 on desktop GPUs (matching RequestDevice toggles) as well as BT3 fetch.
+    static const char* const kAdapterToggles[] = {"allow_unsafe_apis"};
+    wgpu::DawnTogglesDescriptor adapterToggles;
+    adapterToggles.enabledToggleCount = 1;
+    adapterToggles.enabledToggles = kAdapterToggles;
     const wgpu::RequestAdapterOptions options{
-        .nextInChain = bt3FetchAdapter ? &bt3AdapterToggles : nullptr,
+        .nextInChain = &adapterToggles,
         .featureLevel = wgpu::FeatureLevel::Compatibility,
         .powerPreference = wgpu::PowerPreference::HighPerformance,
         .backendType = backend,
