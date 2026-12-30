@@ -574,7 +574,7 @@ inline constexpr const char* kCondMixInpWgsl = R"WGSL(
 @group(0) @binding(5) var<storage, read_write> out_a: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read_write> out_b: array<vec4<f16>>;
 
-var<workgroup> sh_x: array<vec4<f16>, 1024>; // 8 px * up to 128 vec4 (512ch) = 8,192 B FP16 / 16,384 B FP32
+var<workgroup> sh_x: array<vec4<f16>, 512>; // 8 px * up to 64 vec4 (256ch Worker V2) = 4,096 B FP16 / 8,192 B FP32
 
 @compute @workgroup_size(4, 2, 4)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -684,7 +684,7 @@ inline constexpr const char* kCondMixOutWgsl = R"WGSL(
 @group(0) @binding(5) var<storage, read_write> out_a: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read_write> out_b: array<vec4<f16>>;
 
-var<workgroup> sh_x: array<vec4<f16>, 1024>; // 4 px * up to 256 vec4 (1024ch) = 8,192 B FP16 / 16,384 B FP32
+var<workgroup> sh_x: array<vec4<f16>, 256>; // 4 px * up to 64 vec4 (256ch Worker V2) = 2,048 B FP16 / 4,096 B FP32
 
 @compute @workgroup_size(2, 2, 8)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -740,7 +740,7 @@ inline constexpr const char* kLookQkWgsl = R"WGSL(
 @group(0) @binding(5) var<storage, read_write> out_a: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read_write> out_b: array<vec4<f16>>;
 
-var<workgroup> sh_x: array<vec4<f16>, 1024>; // 8 px * up to 128 vec4 (512ch) = 8,192 B FP16 / 16,384 B FP32
+var<workgroup> sh_x: array<vec4<f16>, 512>; // 8 px * up to 64 vec4 (256ch Worker V2) = 4,096 B FP16 / 8,192 B FP32
 
 @compute @workgroup_size(4, 2, 4)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -900,7 +900,7 @@ inline constexpr const char* kQuarterUpAddWgsl = R"WGSL(
 @group(0) @binding(5) var<storage, read_write> out_z: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read_write> out_b: array<vec4<f16>>;
 
-var<workgroup> sh_q: array<vec4<f16>, 1024>; // 8 q-px * up to 128 vec4 = 8,192 B FP16 / 16,384 B FP32
+var<workgroup> sh_q: array<vec4<f16>, 512>; // 8 q-px * up to 64 vec4 (256ch Worker V2) = 4,096 B FP16 / 8,192 B FP32
 
 @compute @workgroup_size(4, 2, 4)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -959,7 +959,7 @@ inline constexpr const char* kFilmApplyWgsl = R"WGSL(
 @group(0) @binding(5) var<storage, read_write> out_s: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read_write> out_b: array<vec4<f16>>;
 
-var<workgroup> sh_z: array<vec4<f16>, 1024>; // 16 half-px * up to 64 vec4 (256ch) = 8,192 B FP16 / 16,384 B FP32
+var<workgroup> sh_z: array<vec4<f16>, 512>; // 16 half-px * up to 32 vec4 (128ch Worker V2) = 4,096 B FP16 / 8,192 B FP32
 
 @compute @workgroup_size(4, 2, 4)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,

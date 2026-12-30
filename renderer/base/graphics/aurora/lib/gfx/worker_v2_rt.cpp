@@ -555,7 +555,7 @@ bool Upscaler::init_from_memory(const wgpu::Device& device, const wgpu::Queue& q
   n_q_blocks_ = hdr[12];
   expand_ = (ver >= 2u && hdr[14] >= 1u) ? hdr[14] : 1u;
   is_queen_ = (ver >= 2u);
-  if ((ver != 1u && ver != 2u) || c1_ != 64u || (c2_ != 128u && c2_ != 256u) || (c4_ != 256u && c4_ != 512u)) {
+  if (ver != 1u || c1_ != 64u || c2_ != 128u || c4_ != 256u || expand_ != 1u) {
     if (err) *err = "Unsupported APIS V2 version or channel layout";
     return false;
   }
@@ -1475,10 +1475,15 @@ bool Upscaler::encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::I
 
   // Paced micro-chunk execution: 4 dispatches per submit (~3-6 ms/chunk on Adreno 650) with
   // OnSubmittedWorkDone + cancellation + yield so the main 60 FPS graphics queue interleaves smoothly.
+#if defined(__ANDROID__)
+  constexpr size_t kChunk = 2u;  // ~2-4 ms/chunk on Adreno 650 so 60 FPS graphics frames interleave smoothly
+#else
   constexpr size_t kChunk = 4u;
+#endif
   for (size_t i = 0; i < cmds.size(); i += kChunk) {
     if (should_cancel && should_cancel()) return false;
     const size_t end = std::min(cmds.size(), i + kChunk);
+    const auto t0 = std::chrono::steady_clock::now();
     auto enc = device_.CreateCommandEncoder();
     auto pass = enc.BeginComputePass();
     for (size_t j = i; j < end; ++j) {
@@ -1497,7 +1502,14 @@ bool Upscaler::encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::I
                                      [](wgpu::QueueWorkDoneStatus, wgpu::StringView) {}),
           UINT64_MAX);
       if (should_cancel && should_cancel()) return false;
-      std::this_thread::sleep_for(std::chrono::microseconds(pace_yield_us));
+      const auto chunk_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+      // Adaptive duty-cycle yield: tiny <1 ms chunks barely pause; heavy chunks yield >= chunk_us (capped 8 ms)
+      // so background AI stays <= 45% GPU duty cycle and never starves the 60 FPS graphics queue.
+      const uint32_t sleep_us = (chunk_us < 1000)
+          ? (pace_yield_us / 4u)
+          : std::max<uint32_t>(pace_yield_us, uint32_t(std::min<int64_t>(chunk_us, 8000)));
+      if (sleep_us > 0u) std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
     }
   }
   return true;

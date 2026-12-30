@@ -906,10 +906,15 @@ bool Upscaler::encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::I
       queue_.Submit(1, &cb);
       return true;
     }
+#if defined(__ANDROID__)
+    constexpr size_t kChunk = 4u;
+#else
     constexpr size_t kChunk = 6u;
+#endif
     for (size_t i = 0; i < cmds.size(); i += kChunk) {
       if (should_cancel && should_cancel()) return false;
       const size_t end = std::min(cmds.size(), i + kChunk);
+      const auto t0 = std::chrono::steady_clock::now();
       auto enc = device_.CreateCommandEncoder();
       auto pass = enc.BeginComputePass();
       for (size_t j = i; j < end; ++j) {
@@ -928,7 +933,12 @@ bool Upscaler::encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::I
                                        [](wgpu::QueueWorkDoneStatus, wgpu::StringView) {}),
             UINT64_MAX);
         if (should_cancel && should_cancel()) return false;
-        std::this_thread::sleep_for(std::chrono::microseconds(pace_yield_us));
+        const auto chunk_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - t0).count();
+        const uint32_t sleep_us = (chunk_us < 1000)
+            ? (pace_yield_us / 4u)
+            : std::max<uint32_t>(pace_yield_us, uint32_t(std::min<int64_t>(chunk_us, 8000)));
+        if (sleep_us > 0u) std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
       }
     }
     return true;
