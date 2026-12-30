@@ -200,25 +200,28 @@ struct SettingsMenu {
  // What is on screen now (internal resolution and the textures in use), for toasts and the Video page: read back
  // from the renderer, not from the saved settings, so it is right whatever changed it (swap, F6, Video page).
  std::string graphics_summary()const{namespace gx=aurora::gfx::gxcore;const auto info=gx::texture_pack_info();
+  auto ai_live_label=[]()->const char*{
+   const auto am=aurora::gfx::ai_upscale::effective_mode();
+   if(am==aurora::gfx::ai_upscale::AiMode::Scout)return "APIS Scout V2.1 4x (live)";
+   if(am==aurora::gfx::ai_upscale::AiMode::Worker)return "APIS Worker V2 4x (live)";
+   return nullptr;};
   if(host_psp.load(std::memory_order_relaxed)){   // PSP game (2026-11-06: 'reports 640x480 no pack'): its own scale (psp_scale, Classic = 1x) and its own pack status, not the GameCube renderer's
    const int n=look==Look::Classic?1:std::clamp(settings.get("psp_scale",psp_default_scale),1,8);const auto ps=nimbus::sagas::psp_texpack_status();
    std::string t=std::to_string(n)+"x ("+std::to_string(480*n)+"x"+std::to_string(272*n)+"), ";
-   if(look==Look::Classic||!settings.get("texture_pack",1))return t+"original textures"+(ps.loaded?" (pack off)":"");
-   if(!ps.loaded)return t+"original textures (no pack loaded)";
+   if(look==Look::Classic||(ps.loaded&&!settings.get("texture_pack",1)))return t+"original textures"+(ps.loaded?" (pack off)":"");
+   if(!ps.loaded){if(const char* ai=ai_live_label())return t+ai;return t+"original textures (no pack loaded)";}
    const int ts=settings.get("texture_tier",0),want=ts>0?ts:n;int used=want;if(!ps.tiers.empty()){used=0;for(unsigned x:ps.tiers)if(int(x)<=want)used=int(x);if(!used)used=int(ps.tiers.front());}
    return t+"HD pack "+(ts>0?std::to_string(used)+"x":"auto ("+std::to_string(used)+"x)")+", "+std::to_string(ps.hits)+" replaced";}
   if(host_ps2.load(std::memory_order_relaxed)){   // PS2 game ('says no pack loaded'): its own scale (ps2_scale, Classic = 1x) and the pack its renderer really opened, not the GameCube renderer's
    const int n=look==Look::Classic?1:std::clamp(settings.get("ps2_scale",ps2_default_scale),1,8);const bool have=ps2_pack_loaded.load(std::memory_order_relaxed);
    std::string t=std::to_string(n)+"x ("+std::to_string(640*n)+"x"+std::to_string(448*n)+"), ";
-   if(look==Look::Classic||!settings.get("texture_pack",1))return t+"original textures"+(have?" (pack off)":"");
-   if(!have)return t+"original textures (no pack loaded)";
+   if(look==Look::Classic||(have&&!settings.get("texture_pack",1)))return t+"original textures"+(have?" (pack off)":"");
+   if(!have){if(const char* ai=ai_live_label())return t+ai;return t+"original textures (no pack loaded)";}
    const int ts=settings.get("texture_tier",0);return t+"HD pack loaded "+(ts>0?std::to_string(ts)+"x":"auto ("+std::to_string(n)+"x)")+", "+std::to_string(ps2_pack_hits.load(std::memory_order_relaxed))+" replaced";}
   if(host_cel){int n=look==Look::Classic?1:settings.get("agb_scale",3);const char* p=std::getenv("NIMBUS_AGB_PACK");return std::to_string(n)+"x ("+std::to_string(n*240)+"x"+std::to_string(n*160)+"), "+(look!=Look::Classic&&p&&*p&&settings.get("texture_pack",1)?"HD pack":"original textures");}
   const unsigned k=internal_scale?*internal_scale:1u;std::string t=std::to_string(k)+"x ("+std::to_string(640u*k)+"x"+std::to_string(480u*k)+"), ";
   if(info.textures==0){
-   const auto am=aurora::gfx::ai_upscale::effective_mode();
-   if(am==aurora::gfx::ai_upscale::AiMode::Scout)return t+"APIS Scout V2.1 4x (live)";
-   if(am==aurora::gfx::ai_upscale::AiMode::Worker)return t+"APIS Worker V2 4x (live)";
+   if(const char* ai=ai_live_label())return t+ai;
    return t+"original textures (no pack loaded)";}
   if(!gx::texture_pack_enabled())return t+"original textures";
   if(info.tiers.empty())return t+"HD textures";
@@ -432,7 +435,7 @@ struct SettingsMenu {
   const bool ai_ok=live_ai_supported();
   head("LIVE AI UPSCALING");
   if(pack)note("Locked off because an HD texture pack is already loaded for this game. Unlink the HD texture pack in the launcher and restart to use live AI upscaling.",kGold);
-  else if(!ai_ok)note("Live AI upscaling runs on GameCube, PSP, and PS2. On this console, use an HD texture pack from APIS Pack Forge.");
+  else if(!ai_ok)note("Live AI upscaling runs on GameCube, PSP, and PS2. GBA games use the built-in HD cel renderer and GBA asset packs.");
   else note("Mutually exclusive real-time 4x texture upscalers. Both start off and stay off whenever an HD texture pack is loaded.");
   const bool scout_avail=ai::available(ai::AiMode::Scout);
   const bool worker_avail=ai::available(ai::AiMode::Worker);

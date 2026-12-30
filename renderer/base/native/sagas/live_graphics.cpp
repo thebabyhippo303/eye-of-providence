@@ -2448,6 +2448,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
   hud.load_settings(user);menu.on_ai_cache_flush=[this]{
 #if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE
    psp_graphics.clear_ai_cache();
+   psp_graphics2.clear_ai_cache();
 #endif
 #if defined(NIMBUS_PS2_GS) && NIMBUS_PS2_GS
    ps2_graphics.clear_ai_cache();
