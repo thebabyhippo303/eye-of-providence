@@ -149,17 +149,16 @@ wgpu::ComputePipeline make_pipe(const wgpu::Device& dev, const wgpu::BindGroupLa
   return dev.CreateComputePipeline(&cpd);
 }
 
-bool is_specular_alpha_mask(const uint8_t* src_rgba, uint32_t W, uint32_t H) {
+bool is_specular_alpha_mask_impl(const uint8_t* src_rgba, uint32_t W, uint32_t H) {
   if (!src_rgba || W == 0u || H == 0u) return false;
   const size_t npix = size_t(W) * H;
   uint8_t mn = 255u, mx = 0u;
-  size_t n0 = 0, n_hi = 0;
+  size_t n0 = 0;
   double s0[3]{}, ss0[3]{};
   for (size_t i = 0; i < npix; ++i) {
     const uint8_t a = src_rgba[i * 4u + 3u];
     if (a < mn) mn = a;
     if (a > mx) mx = a;
-    if (a >= 220u) ++n_hi;
     if (a <= 1u) {
       ++n0;
       for (int c = 0; c < 3; ++c) {
@@ -178,7 +177,13 @@ bool is_specular_alpha_mask(const uint8_t* src_rgba, uint32_t W, uint32_t H) {
     std0_max = std::max(std0_max, std::sqrt(var));
   }
   mean0 /= 3.0;
-  if (mx < 220u && (std0_max > 6.0 || mean0 > 12.0)) return true;
+  const bool ps2_half_ceiling = (mx == 128u);
+  if (!ps2_half_ceiling && mx < 220u && (std0_max > 6.0 || mean0 > 12.0)) return true;
+  const uint8_t hi_thr = ps2_half_ceiling ? 110u : 220u;
+  size_t n_hi = 0;
+  for (size_t i = 0; i < npix; ++i) {
+    if (src_rgba[i * 4u + 3u] >= hi_thr) ++n_hi;
+  }
   const double frac_hi = double(n_hi) / double(npix);
   if (frac_hi >= 0.25 || W < 5u || H < 5u) return false;
   std::vector<uint8_t> deep(npix, 0u);
@@ -257,8 +262,8 @@ CondFeatures extract_from_rgba_impl(const uint8_t* src_rgba, uint32_t W, uint32_
   } else if (mn == 255u) {
     out.ak = 0u;
   } else if (mn == mx) {
-    out.ak = 4u;
-  } else if (is_specular_alpha_mask(src_rgba, W, H)) {
+    out.ak = (mn == 0u) ? 3u : 4u;
+  } else if (is_specular_alpha_mask_impl(src_rgba, W, H)) {
     out.ak = 0u;
   } else {
     out.ak = any_mid ? 2u : 1u;
@@ -330,6 +335,10 @@ CondFeatures extract_from_rgba_impl(const uint8_t* src_rgba, uint32_t W, uint32_
 }
 
 }  // namespace
+
+bool is_specular_alpha_mask(const uint8_t* src_rgba, uint32_t w, uint32_t h) {
+  return is_specular_alpha_mask_impl(src_rgba, w, h);
+}
 
 CondFeatures extract_cond_features(const uint8_t* src_rgba, uint32_t w, uint32_t h, int32_t alpha_kind_override) {
   return extract_from_rgba_impl(src_rgba, w, h, alpha_kind_override);

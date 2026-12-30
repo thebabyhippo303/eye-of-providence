@@ -98,7 +98,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let x = i32(gid.x);
   let y = i32(gid.y);
   let ak = g_meta[0];
-  let see_cutout = (ak == 1u);
+  let see_cutout = (ak == 1u) || (ak == 2u);
   let fmt = select(18u, u.fmt_id, u.fmt_id < 18u);
   let lut_row4 = u.lut_off + (fmt * 4u + min(ak, 3u)) * 101u;
 
@@ -1219,7 +1219,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
   if (gid.x >= u.w || gid.y >= u.h) { return; }
 
   let ak = g_meta[0];
-  let see_cutout = (ak == 1u);
+  let see_cutout = (ak == 1u) || (ak == 2u);
   let xf = sh_src[(lid.y + 2u) * 12u + (lid.x + 2u)];
 
   var all_dead = (xf.a <= (1.0 / 255.0));
@@ -1472,7 +1472,7 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   let thr_a = 1.0 / 255.0;
   let ak = g_meta[0];
   let is_const_alpha = (g_meta[1] == 1u) || (ak == 4u);
-  let hide_mask = (ak == 1u) && (sh_dead[p_idx] == 0u);
+  let hide_mask = ((ak == 1u) || (ak == 2u)) && (sh_dead[p_idx] == 0u);
 
   if (hide_mask) {
     if (sh_ns[(lid.y + 0u) * 6u + (lid.x + 0u)].a <= thr_a) { r0.x -= 40.0; }

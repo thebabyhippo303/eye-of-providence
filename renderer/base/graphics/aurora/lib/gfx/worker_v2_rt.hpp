@@ -33,6 +33,7 @@ struct CondFeatures {
   float feat10[10]{};  // ex[4], ey[4], d2x, d2y
 };
 
+bool is_specular_alpha_mask(const uint8_t* src_rgba, uint32_t w, uint32_t h);
 CondFeatures extract_cond_features(const uint8_t* src_rgba, uint32_t w, uint32_t h,
                                    int32_t alpha_kind_override = -1);
 CondFeatures extract_cond_features_dual_ia8(const uint8_t* src_rg_rgba, const uint8_t* src_ba_rgba,

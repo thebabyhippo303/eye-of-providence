@@ -157,7 +157,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let x = i32(gid.x);
   let y = i32(gid.y);
   let ak = g_meta[0];
-  let see_cutout = (ak == 1u);
+  let see_cutout = (ak == 1u) || (ak == 2u);
   let fmt = select(18u, u.fmt_id, u.fmt_id < 18u);
   let lut_row = u.lut_off + (fmt * 4u + min(ak, 3u)) * 402u;
 
@@ -982,7 +982,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let y = i32(gid.y);
   let sbase = (gid.y * u.w + gid.x) * 32u;
   let ak = g_meta[0];
-  let see_cutout = (ak == 1u);
+  let see_cutout = (ak == 1u) || (ak == 2u);
 
   let xf = load_src(x, y);
   var far5: array<vec4<f32>, 24>;
@@ -1085,7 +1085,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vbase = (gid.y * u.w + gid.x) * 24u;
   let ak = g_meta[0];
   let is_const_alpha = (g_meta[1] == 1u) || (ak == 4u);
-  let see_cutout = (ak == 1u);
+  let see_cutout = (ak == 1u) || (ak == 2u);
   let src_a = textureLoad(src_tex, vec2<i32>(x, y), 0).a;
 
   // Load 9 settled neighbors matching _OFFSETS

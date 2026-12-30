@@ -50,6 +50,11 @@ struct Job {
 };
 
 void encode_jobs(const wgpu::CommandEncoder& enc, const std::vector<Job>& jobs);
+// Direct view-level encode for non-GC consoles (PSP gecore / PS2 gscore) under the shared upscaler lock.
+// Applies the specular/matte-alpha guard to BOTH Scout V2.1 and Worker V2 when src_rgba_opt is provided.
+bool encode_one_view(const wgpu::CommandEncoder& enc, const wgpu::TextureView& src_view,
+                     const wgpu::TextureView& dst_view_4x, const uint8_t* src_rgba_opt,
+                     const scout_v21::UpscaleParams& params, AiMode mode_override = AiMode::Off);
 void release_shared_upscalers();
 
 // Build-time embedded weights hooks (defined in generated eop_ai_weights_embed.cpp).

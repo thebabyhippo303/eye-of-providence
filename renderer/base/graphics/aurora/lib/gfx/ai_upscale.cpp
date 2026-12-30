@@ -386,6 +386,42 @@ void encode_jobs(const wgpu::CommandEncoder& enc, const std::vector<Job>& jobs) 
   }
 }
 
+bool encode_one_view(const wgpu::CommandEncoder& enc, const wgpu::TextureView& src_view,
+                     const wgpu::TextureView& dst_view_4x, const uint8_t* src_rgba_opt,
+                     const scout_v21::UpscaleParams& params, AiMode mode_override) {
+  if (!enc || !src_view || !dst_view_4x || hd_pack_loaded() || params.width == 0u || params.height == 0u) return false;
+  const AiMode m = (mode_override != AiMode::Off) ? mode_override : effective_mode();
+  if (m == AiMode::Off) return false;
+
+  scout_v21::UpscaleParams sp = params;
+  if (src_rgba_opt && sp.alpha_kind_override < 0 &&
+      worker_v2_rt::is_specular_alpha_mask(src_rgba_opt, sp.width, sp.height)) {
+    sp.alpha_kind_override = 0;
+  }
+
+  std::lock_guard<std::mutex> lk(g_upscalers_mtx);
+  if (m == AiMode::Scout) {
+    auto* up = shared_scout_locked();
+    if (!up || !up->ready()) return false;
+    return up->encode(enc, src_view, dst_view_4x, sp);
+  }
+  if (m == AiMode::Worker) {
+    auto* up = shared_worker_locked();
+    if (!up || !up->ready()) return false;
+    worker_v2_rt::UpscaleParams wp{};
+    wp.width = sp.width; wp.height = sp.height;
+    wp.format_id = sp.format_id;
+    wp.alpha_kind_override = sp.alpha_kind_override;
+    wp.border_u = sp.border_u; wp.border_v = sp.border_v;
+    wp.is_gc_block = true;
+    const auto cf = src_rgba_opt
+                        ? worker_v2_rt::extract_cond_features(src_rgba_opt, sp.width, sp.height, sp.alpha_kind_override)
+                        : worker_v2_rt::CondFeatures{};
+    return up->encode(enc, src_view, dst_view_4x, cf, wp);
+  }
+  return false;
+}
+
 void release_shared_upscalers() {
   std::lock_guard<std::mutex> lk(g_upscalers_mtx);
   g_scout.release();
