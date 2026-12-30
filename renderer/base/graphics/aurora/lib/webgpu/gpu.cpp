@@ -1164,7 +1164,10 @@ bool initialize(AuroraBackend auroraBackend) {
                                                                             : supportedLimits.maxTextureDimension3D,
         .maxTextureArrayLayers = supportedLimits.maxTextureArrayLayers == 0 ? WGPU_LIMIT_U32_UNDEFINED
                                                                             : supportedLimits.maxTextureArrayLayers,
-        .maxStorageBuffersPerShaderStage = 2,
+        .maxStorageBuffersPerShaderStage =
+            supportedLimits.maxStorageBuffersPerShaderStage == 0
+                ? 2u
+                : std::min<uint32_t>(8u, std::max<uint32_t>(2u, supportedLimits.maxStorageBuffersPerShaderStage)),
         // The adapter's own limit: compatibility mode (GLES) defaults to 16 KiB, below the 24 KiB "large" uniform
         // binding of palette mode 2 (gfx/common.hpp LargeUniformSize), and device creation then aborts even where the
         // adapter supports 64 KiB.
@@ -1175,6 +1178,9 @@ bool initialize(AuroraBackend auroraBackend) {
             supportedLimits.minUniformBufferOffsetAlignment < 64 ? 64 : supportedLimits.minUniformBufferOffsetAlignment,
         .minStorageBufferOffsetAlignment =
             supportedLimits.minStorageBufferOffsetAlignment < 16 ? 16 : supportedLimits.minStorageBufferOffsetAlignment,
+        .maxComputeWorkgroupStorageSize = supportedLimits.maxComputeWorkgroupStorageSize == 0
+                                              ? WGPU_LIMIT_U32_UNDEFINED
+                                              : supportedLimits.maxComputeWorkgroupStorageSize,
     };
     Log.info(
         "Using limits:"
