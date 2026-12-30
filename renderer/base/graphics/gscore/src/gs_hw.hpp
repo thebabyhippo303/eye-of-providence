@@ -47,6 +47,8 @@ class GsHw final {
   // 2.1 (kGs21Fog games): the game's blur of distant things (StgFog_Draw) is drawn; off (the default) = none of its steps is
   void set_depth_blur(bool on);
   void set_perf_options(uint32_t bits);   // 2.2: the player's performance options (gs_precompile.hpp kPerf*), masked to what the game has
+  void set_ai(const GsAiUpscaler& ai);
+  void clear_ai_cache();
   // the linked compressed pack, resident before play (gs_renderer.hpp)
   bool pack_preload_begin(uint64_t expected_bytes, std::string* message);
   bool pack_preload_texture(const char* name, unsigned tier, const GsPackImage& image, std::string* message);

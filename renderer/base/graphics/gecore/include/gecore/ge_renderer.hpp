@@ -61,6 +61,19 @@ struct GeReplacement {
 };
 using GeTextureResolver = bool (*)(void* user, const char* key, unsigned tier, GeReplacement* out);
 
+// Live real-time AI upscaler callback (Scout V2.1 / Worker V2), decoupled from Aurora so standalone gecore tests stay self-contained.
+struct GeAiUpscaler {
+  uint8_t mode = 0;  // 0 = Off, 1 = Scout V2.1, 2 = Worker V2
+  uint32_t frame_budget = 0;
+  uint32_t max_dim = 0;
+  uint64_t max_pixels = 0;
+  bool (*encode)(void* user, const wgpu::CommandEncoder& enc,
+                 const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                 const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
+                 uint32_t border_u, uint32_t border_v, uint8_t mode) = nullptr;
+  void* user = nullptr;
+};
+
 struct GeRenderOptions {
   unsigned scale = 1;                  // internal resolution 1..8 on the 480x272 base
   unsigned tier = 0;                   // texture tier (see above)
@@ -84,6 +97,7 @@ struct GeRenderOptions {
   bool display_aa = true;              // the display blit's light baked AA when the shown target's scale > 1 (NIMBUS_PSP_AA=0 also turns it off)
   const fastrows::RowSet* row_set = nullptr;  // FASTROWS (3.7): per-game exact-row profile; null/legacy = generic pipelines only
   uint8_t row_class = 0;                      // fastrows device class bit (kDesktop/kAdreno/kMali); 0 = rows never selected
+  GeAiUpscaler ai;                            // Live real-time AI upscaler (always inactive when an HD texture pack is loaded)
 };
 
 struct GeFrameStats {
@@ -160,6 +174,7 @@ class GeRenderer {
   bool dual_source() const;
   double boot_ms() const;               // wall time of the draw set's creation
   void reset();                               // drop targets, caches and the picture
+  void clear_ai_cache();                      // drop live AI 4x textures (keeps 1x originals intact for instant toggles)
 
   // Tools/tests: synchronous readbacks (wait on `instance`). The picture, or a target region in logical pixels at scale.
   bool read_picture(const wgpu::Instance& instance, std::vector<uint8_t>* rgba, unsigned* w, unsigned* h);

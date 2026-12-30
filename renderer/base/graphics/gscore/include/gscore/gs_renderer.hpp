@@ -30,6 +30,19 @@ struct GsPackImage { const uint8_t* blocks = nullptr; uint64_t block_bytes = 0; 
 
 enum class GsPath : uint8_t { Soft = 0, Hw = 1 };
 
+// Live real-time AI upscaler callback (Scout V2.1 / Worker V2), decoupled from Aurora so standalone gscore tests stay self-contained.
+struct GsAiUpscaler {
+  uint8_t mode = 0;  // 0 = Off, 1 = Scout V2.1, 2 = Worker V2
+  uint32_t frame_budget = 0;
+  uint32_t max_dim = 0;
+  uint64_t max_pixels = 0;
+  bool (*encode)(void* user, const wgpu::CommandEncoder& enc,
+                 const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                 const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
+                 uint32_t border_u, uint32_t border_v, uint8_t mode) = nullptr;
+  void* user = nullptr;
+};
+
 struct GsRenderOptions {
   unsigned scale = 1;                  // internal resolution 1..8 (HW path; the soft path is always 1x)
   unsigned tier = 0;                   // texture tier: 0 Classic (no replacement), 1 Remastered, 2.. HD
@@ -41,6 +54,7 @@ struct GsRenderOptions {
   uint32_t gs21 = 0;   // 2.1: the behaviours the game opts into (gs_precompile.hpp kGs21*); 0 = 2.0's
   uint32_t perf_options = 0;   // the player's performance options (gs_precompile.hpp kPerf*); 0 = the exact picture
   bool depth_blur = false;   // 2.1 (kGs21Fog games): the game's blur of distant things is drawn (F1 "Distance blur"); off = not drawn
+  GsAiUpscaler ai;           // Live real-time AI upscaler (always inactive when an HD texture pack is loaded)
 };
 
 // 2.1 (gs_precompile.hpp kGs21SubmitThread): the one thread the recorded GPU work of such a game is replayed and submitted on. enqueue(user, work) must
@@ -86,6 +100,7 @@ class GsRenderer {
   unsigned picture_height() const;
   const GsRenderStats& stats() const;
   void reset();
+  void clear_ai_cache();
   // AOT precompile (plan step 4): the constructor creates the GPU core, which builds every pipeline and shader module of the PS2 core
   // (the boot set of this device, gscore/gs_boot.hpp); nothing is created afterwards. What it built:
   BootCaps boot_caps() const;

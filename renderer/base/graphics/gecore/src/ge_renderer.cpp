@@ -199,6 +199,9 @@ struct TexEntry {
   unsigned levels = 1;   // pack levels already exist in immutable GPU stock before play
   float pack_uv[2]={1.f,1.f}; unsigned logical_w=0,logical_h=0;
   unsigned amax = 255;                                     // largest texel alpha (alpha bounds for AM_HALF)
+  uint8_t psm = 0;                                         // original PSP pixel format for live AI codec conditioning
+  bool ai_upscaled = false;                                // true for 4x AI-upscaled entries in ai_textures
+  std::shared_ptr<std::vector<uint8_t>> ai_src_rgba;       // bounded 1x RGBA8 snapshot for live AI toggles
   std::unordered_map<uint32_t, wgpu::BindGroup> groups;   // by sampler key
 };
 // A reinterpretation result (1x RGBA8 texture rebuilt from a target's stored bits), pooled and reused while the source is unchanged.
@@ -402,6 +405,49 @@ struct GeRenderer::Impl {
   std::unordered_map<uint64_t, std::unique_ptr<Target>> targets;
   std::unordered_map<uint64_t, std::unique_ptr<Depth>> depths;
   std::unordered_map<uint64_t, TexEntry> textures;
+  // Live real-time AI upscaling (Scout V2.1 / Worker V2): 4x cache keyed by (tex_key, ai_mode).
+  struct AiPendingJob {
+    wgpu::TextureView src_view, dst_view;
+    std::shared_ptr<std::vector<uint8_t>> src_rgba;
+    uint32_t w = 0, h = 0, format_id = 18, border_u = 0, border_v = 0;
+    uint8_t mode = 0;
+  };
+  struct AiSlotHist { uint64_t frame = 0, hash = 0; };
+  std::unordered_map<uint64_t, TexEntry> ai_textures;
+  std::vector<AiPendingJob> ai_jobs;
+  std::unordered_map<uint32_t, AiSlotHist> ai_slot_hist;
+  size_t ai_src_bytes = 0;
+  uint32_t max_tex_dim = 8192;
+  static uint32_t psm_to_format_id(uint8_t psm) {
+    switch (psm) {
+      case 0: return 11;  // psp_5650
+      case 1: return 12;  // psp_5551
+      case 2: return 13;  // psp_4444
+      case 3: return 0;   // rgba8_direct (GU_PSM_8888)
+      case 4: return 9;   // psp_t4
+      case 5: return 10;  // psp_t8
+      case 8: return 14;  // psp_dxt1
+      default: return 18;
+    }
+  }
+  void clear_ai_cache_impl() {
+    ai_textures.clear();
+    ai_jobs.clear();
+    ai_slot_hist.clear();
+  }
+  void evict_ai_textures() {
+    if (ai_textures.size() <= 512u) return;
+    std::vector<std::pair<uint64_t, uint64_t>> by_age;
+    by_age.reserve(ai_textures.size());
+    for (const auto& kv : ai_textures) {
+      if (kv.second.last_frame != frame_no) by_age.emplace_back(kv.second.last_frame, kv.first);
+    }
+    std::sort(by_age.begin(), by_age.end());
+    for (const auto& a : by_age) {
+      if (ai_textures.size() <= 384u) break;
+      ai_textures.erase(a.second);
+    }
+  }
   NgeTexKeyCache* texkey_cache = nullptr;                  // HD-RUNTIME: memo of the canonical keys (single-threaded, renderer thread)
   std::vector<std::unique_ptr<ReEntry>> re_pool;
   // PERF17: feedback snapshot textures (a pass cannot sample its own attachment) are pooled by size instead of created per draw (a fresh 34 MB texture at 8x cost 10-20 ms at first use)
@@ -447,6 +493,7 @@ struct GeRenderer::Impl {
   }
   unsigned abl = 0; uint64_t area_dump_field = 0, fs_from = 0, fs_to = 0; GeFrameStats fs_prev{}; double fs_tcpu_last = 0, ph_fetch = 0, ph_tex = 0, ph_interp = 0, ph_upload = 0, ph_submit = 0, ph_remap = 0;
   Impl(wgpu::Device d, wgpu::Queue q) : dev(std::move(d)), queue(std::move(q)) {
+    wgpu::Limits lim{}; if (dev.GetLimits(&lim) == wgpu::Status::Success && lim.maxTextureDimension2D >= 2048u) max_tex_dim = lim.maxTextureDimension2D;
     gp.init(dev); keep_heap_warm(); if (const char* e = NIMBUS_DEVENV("GECORE_ABL")) abl = unsigned(std::strtoul(e, nullptr, 0));
     if (const char* e = NIMBUS_DEVENV("GECORE_AREA_DUMP")) area_dump_field = std::strtoull(e, nullptr, 0);
     if (const char* e = NIMBUS_DEVENV("GECORE_FRAME_STATS")) { char* c = nullptr; fs_from = std::strtoull(e, &c, 0); fs_to = (c && *c == ':') ? std::strtoull(c + 1, nullptr, 0) : fs_from; }
@@ -1048,7 +1095,7 @@ struct GeRenderer::Impl {
     return tex.psm <= 3 && tex.psm == psm && !tex.swizzle && (tex.bufw[0] == stride || tex.h[0] == 1);
   }
 
-  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false, bool stretched = false) {
+  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false, bool stretched = false, uint32_t twrap = 0) {
     TexBind b; b.w = t.w[0]; b.h = t.h[0];
     const uint8_t* base = reinterpret_cast<const uint8_t*>(f);
     const uint32_t taddr = t.addr[0];
@@ -1062,7 +1109,7 @@ struct GeRenderer::Impl {
     if (memo_ok) {
       fk = mix64(0x7E3A1C9D5B2F4E61ull, t.addr[0]); fk = mix64(fk, t.version); fk = mix64(fk, t.psm | (uint64_t(t.swizzle) << 8) | (uint64_t(t.levels) << 16) | (uint64_t(t.clut_psm) << 24));
       fk = mix64(fk, uint64_t(t.w[0]) | (uint64_t(t.h[0]) << 16) | (uint64_t(t.bufw[0]) << 32)); fk = mix64(fk, uint64_t(t.clut_blob_off) | (uint64_t(t.clut_blob_bytes) << 40)); fk = mix64(fk, t.reserved0);
-      fk = mix64(fk, uint64_t(t.clut_shift) | (uint64_t(t.clut_mask) << 8) | (uint64_t(t.clut_start) << 16)); fk = mix64(fk, t.content_hash); fk = mix64(fk, opt.tier);
+      fk = mix64(fk, uint64_t(t.clut_shift) | (uint64_t(t.clut_mask) << 8) | (uint64_t(t.clut_start) << 16)); fk = mix64(fk, t.content_hash); fk = mix64(fk, opt.tier | (uint64_t(opt.ai.mode) << 32));
       auto mi = tex_memo_map.find(fk); if (mi != tex_memo_map.end()) { const TexBind& m = mi->second; st.texture_memo_hits++; st.hd_draws[m.entry->cls][m.entry->replaced ? 1 : 0]++; return m; }
     }
     Target* rt = nullptr; unsigned ox = 0, oy = 0;
@@ -1220,6 +1267,13 @@ struct GeRenderer::Impl {
         }
         const uint8_t cls0 = e.cls; const bool pend = e.hd_pending; const std::string pk = e.pend_key; const unsigned psw = e.pend_sw, psh = e.pend_sh;
         e = make_texture(rgba.data(), t.w[0], t.h[0], &mips, levels, t.addr[0]); e.cls = cls0; e.hd_pending = pend; e.pend_key = pk; e.pend_sw = psw; e.pend_sh = psh;
+        e.psm = t.psm;
+        constexpr size_t kAiSrcBudget = 32u * 1024u * 1024u;
+        if (!e.replaced && !e.hd_pending && t.w[0] >= 8u && t.h[0] >= 8u && t.w[0] <= 512u && t.h[0] <= 512u &&
+            ai_src_bytes + rgba.size() <= kAiSrcBudget) {
+          e.ai_src_rgba = std::make_shared<std::vector<uint8_t>>(rgba);
+          ai_src_bytes += rgba.size();
+        }
       }
 #ifndef NIMBUS_FINAL_RELEASE   // 2.2 NOPROF: CPU timers whose only readers are the stats lines and dev reports: dev / test renderers only
       if (orig_pending) st.hd_pending_orig_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - orig0).count();
@@ -1245,6 +1299,53 @@ struct GeRenderer::Impl {
     if (!t.level_blob_bytes[0] && t.content_hash) dedupe_seen = true;   // decoder dedupe on: never evict (it will not resend)
     it->second.last_frame = frame_no;
     b.entry = &it->second;
+    // Live real-time AI upscaling (Scout V2.1 / Worker V2): never active when an HD texture pack is loaded or texture is replaced.
+    const bool hd_pack_active = (opt.tier && opt.resolver) || it->second.replaced || it->second.hd_pending;
+    if (!hd_pack_active && opt.ai.mode != 0u && opt.ai.encode && it->second.tex &&
+        it->second.w >= 8u && it->second.h >= 8u &&
+        it->second.w <= opt.ai.max_dim && it->second.h <= opt.ai.max_dim &&
+        uint64_t(it->second.w) * it->second.h <= opt.ai.max_pixels &&
+        it->second.w * 4u <= max_tex_dim && it->second.h * 4u <= max_tex_dim) {
+      const uint64_t ai_key = mix64(key, uint64_t(opt.ai.mode) ^ 0xA1E0B057u);
+      auto ai_it = ai_textures.find(ai_key);
+      if (ai_it != ai_textures.end()) {
+        ai_it->second.last_frame = frame_no;
+        b.entry = &ai_it->second;
+      } else {
+        const uint64_t cur_hash = t.content_hash ? t.content_hash : key;
+        auto& hist = ai_slot_hist[t.addr[0]];
+        const bool is_streaming = hist.hash != 0u && hist.hash != cur_hash && frame_no >= hist.frame && (frame_no - hist.frame) <= 8u;
+        hist.frame = frame_no;
+        hist.hash = cur_hash;
+        if (!is_streaming && (opt.ai.frame_budget == 0u || ai_jobs.size() < opt.ai.frame_budget)) {
+          TexEntry ae;
+          ae.w = it->second.w * 4u;
+          ae.h = it->second.h * 4u;
+          ae.levels = 1;
+          ae.amax = it->second.amax;
+          ae.cls = it->second.cls;
+          ae.psm = it->second.psm;
+          ae.last_frame = frame_no;
+          ae.ai_upscaled = true;
+          const wgpu::TextureDescriptor td{
+              .label = "PSP GE AI 4x texture",
+              .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopyDst,
+              .dimension = wgpu::TextureDimension::e2D,
+              .size = {ae.w, ae.h, 1},
+              .format = kColor,
+              .mipLevelCount = 1};
+          ae.tex = create_tex(&td);
+          ae.view = ae.tex.CreateView();
+          const uint32_t bu = (twrap & 1u) ? 0u : 1u;
+          const uint32_t bv = ((twrap >> 8u) & 1u) ? 0u : 1u;
+          ai_jobs.push_back(AiPendingJob{it->second.view, ae.view, it->second.ai_src_rgba,
+                                         it->second.w, it->second.h, psm_to_format_id(it->second.psm), bu, bv, opt.ai.mode});
+          auto ins = ai_textures.emplace(ai_key, std::move(ae)).first;
+          b.entry = &ins->second;
+          evict_ai_textures();
+        }
+      }
+    }
     st.hd_draws[it->second.cls][it->second.replaced ? 1 : 0]++;
     if (it->second.uvscaled) { b.uvs = true; b.uvr[0] = 0; b.uvr[1] = 0; b.uvr[2] = it->second.uvclamp[0] ? it->second.uvs[0] : -it->second.uvs[0]; b.uvr[3] = it->second.uvclamp[1] ? it->second.uvs[1] : -it->second.uvs[1]; }
     if (memo_ok && !rt) tex_memo_map.emplace(fk, b);
@@ -1401,6 +1502,8 @@ struct GeRenderer::Impl {
     verts.clear(); indices.clear(); ubo.clear(); ub_dedup.clear(); last_ub = UINT32_MAX; cmds.clear(); frame_temps.clear(); retired.clear();
     forget_old_copies();
     tex_memo_map.clear();
+    ai_jobs.clear();
+    if (ai_slot_hist.size() > 4096u) ai_slot_hist.clear();
     static const uint64_t predecode_audit=[] { const char* value=std::getenv("GECORE_PREDECODE_AUDIT");return value?std::strtoull(value,nullptr,10):UINT64_MAX;}();
     if(pre_&&f->field==predecode_audit) {
       GePreFrame fresh;ge_predecode(f,bytes,fresh);
@@ -1611,7 +1714,7 @@ struct GeRenderer::Impl {
         for (size_t i = v0; i < v1; i++) { const float q[4] = {verts[i].pos[0], verts[i].pos[1], verts[i].uv[0], verts[i].uv[1]}; for (int k = 0; k < 4; k++) { lo[k] = std::min(lo[k], q[k]); hi[k] = std::max(hi[k], q[k]); } }
         stretched = (hi[2] - lo[2]) * 1.5f <= hi[0] - lo[0] && (hi[3] - lo[3]) * 1.5f <= hi[1] - lo[1];
       }
-      tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id, false, stretched); st.textures++; }
+      tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id, false, stretched, ge_arg(s, OP_TWRAP)); st.textures++; }
     if (area_dump_field && f->field >= area_dump_field && f->field < area_dump_field + 4 && d.texture_id != NIMBUS_GE_NONE && d.texture_id < ftex.size() && ftex[d.texture_id]) { const NimbusGeTexture& tx = *ftex[d.texture_id];
       std::fprintf(stderr, "[areatex] draw#%llu tex %u psm %u swz %u %ux%u bufw %u addr %08x rt_id %u clut_psm %u path %s%s%s%s\n", (unsigned long long)st.draws, d.texture_id, unsigned(tx.psm), unsigned(tx.swizzle), unsigned(tx.w[0]), unsigned(tx.h[0]), unsigned(tx.bufw[0]), unsigned(tx.addr[0]), unsigned(tx.rt_id), unsigned(tx.clut_psm), tb.rtt ? "rtt " : "", tb.reinterpreted ? "reinterp " : "", tb.shadow ? "shadow " : "", (tb.entry && tb.entry->replaced) ? "hd" : ""); }
     if(text_action) {
@@ -2075,6 +2178,14 @@ struct GeRenderer::Impl {
     const auto te0 = std::chrono::steady_clock::now();
 #endif
     flush_texels(enc);   // first-use textures of this frame (staged during record)
+    if (!ai_jobs.empty() && opt.ai.encode && opt.ai.mode != 0u && !(opt.tier && opt.resolver)) {
+      for (const auto& job : ai_jobs) {
+        const uint8_t* rgba_ptr = (job.src_rgba && !job.src_rgba->empty()) ? job.src_rgba->data() : nullptr;
+        opt.ai.encode(opt.ai.user, enc, job.src_view, job.dst_view, rgba_ptr,
+                      job.w, job.h, job.format_id, job.border_u, job.border_v, job.mode);
+      }
+    }
+    ai_jobs.clear();
     thud_.plan(opt.touch_hud, shown, cmds, verts, indices);
     look_.plan(opt.look, cmds);   // LOOK: the closing 2D run (glow composite + HUD) of a 3D frame goes to the look picture
     static const uint64_t geometry_audit=[] { const char* value=std::getenv("GECORE_GEOMETRY_AUDIT");return value?std::strtoull(value,nullptr,10):UINT64_MAX;}();
@@ -2476,12 +2587,14 @@ void GeRenderer::set_options(const GeRenderOptions& o) {
   const bool rescale = std::clamp(o.scale, 1u, 8u) != std::clamp(impl_->opt.scale, 1u, 8u);
   const bool retier = o.tier != impl_->opt.tier || o.resolver != impl_->opt.resolver || o.key_index != impl_->opt.key_index;
   const bool rekey = o.key_index != impl_->opt.key_index;
+  const bool ai_off = o.ai.mode == 0u && impl_->opt.ai.mode != 0u;
   if(o.text_runs!=impl_->opt.text_runs)impl_->text_images_.clear();
   if(!o.retain_translation_sources){impl_->source_snapshots_.clear();impl_->source_snapshot_bytes_=0;}
   impl_->opt = o;
   impl_->build_row_pipelines();   // FASTROWS: once, on the load path before the boot lock
   if (rescale) { impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->re_pool.clear(); }
-  if (retier) impl_->textures.clear();
+  if (retier) { impl_->textures.clear(); impl_->ai_src_bytes = 0; impl_->clear_ai_cache_impl(); }
+  if (ai_off) impl_->clear_ai_cache_impl();
   if (rekey && impl_->texkey_cache) { nge_texkey_cache_free(impl_->texkey_cache); impl_->texkey_cache = nullptr; }
 }
 const GeRenderOptions& GeRenderer::options() const { return impl_->opt; }
@@ -2532,12 +2645,13 @@ const GeFrameStats& GeRenderer::stats() const {
   return st;
 }
 void GeRenderer::reset() {
-  impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->textures.clear(); impl_->re_pool.clear(); impl_->picture = nullptr; impl_->picture_view = nullptr;
+  impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->textures.clear(); impl_->ai_src_bytes = 0; impl_->clear_ai_cache_impl(); impl_->re_pool.clear(); impl_->picture = nullptr; impl_->picture_view = nullptr;
   for (auto& p : impl_->pics) p = nullptr; for (auto& v : impl_->pic_views) v = nullptr;
   impl_->text_plan_=GeTextRunPlan{};impl_->text_images_.clear();
   impl_->source_snapshots_.clear();impl_->source_snapshot_bytes_=0;
 
 }
+void GeRenderer::clear_ai_cache() { impl_->clear_ai_cache_impl(); }
 bool GeRenderer::read_picture(const wgpu::Instance& inst,std::vector<uint8_t>* rgba,unsigned* w,unsigned* h) {
   if(!impl_->picture)return false;auto& I=*impl_;*w=picture_width();*h=picture_height();
   const auto field=I.cur_field;const auto handle=I.picture.Get();const bool audit=ge_display_audit(field);

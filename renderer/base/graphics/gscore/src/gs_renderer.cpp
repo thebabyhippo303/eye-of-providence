@@ -96,12 +96,13 @@ void GsRenderer::set_options(const GsRenderOptions& o) {
       return StencilRule::Keep; }();
     n.stencil_rule = env_rule;
   }
-  if (I.hw && n.scale == I.opt.scale && n.tier == I.opt.tier && n.resolver == I.opt.resolver && n.resolver_user == I.opt.resolver_user && n.exact == I.opt.exact && n.stencil_rule == I.opt.stencil_rule && n.gs21 == I.opt.gs21 && n.depth_blur == I.opt.depth_blur) return;
+  if (I.hw && n.scale == I.opt.scale && n.tier == I.opt.tier && n.resolver == I.opt.resolver && n.resolver_user == I.opt.resolver_user && n.exact == I.opt.exact && n.stencil_rule == I.opt.stencil_rule && n.gs21 == I.opt.gs21 && n.depth_blur == I.opt.depth_blur && n.perf_options == I.opt.perf_options && n.ai.mode == I.opt.ai.mode && n.ai.encode == I.opt.ai.encode && n.ai.user == I.opt.ai.user) return;
   I.opt = n;
   if (!I.hw) { I.hw = std::make_unique<GsHw>(I.dev, I.queue, n.gs21); if (nimbus::diagnostics::verbose) std::fprintf(stderr, "[gscore] direct-to-GPU core (WebGPU) active\n"); }   // 2.1: n.gs21 picks the shader texts
   I.hw->configure(n.scale, n.exact, n.tier, n.resolver, n.resolver_user, n.stencil_rule);
   I.hw->set_gs21(n.gs21);   // 2.1
   I.hw->set_depth_blur(n.depth_blur); I.hw->set_perf_options(n.perf_options);
+  I.hw->set_ai(n.ai);
 }
 const GsRenderOptions& GsRenderer::options() const { return impl_->opt; }
 bool GsRenderer::pack_preload_begin(uint64_t expected_bytes, std::string* message) { if (!impl_->hw) { if (message) *message = "no GPU core yet"; return false; } return impl_->hw->pack_preload_begin(expected_bytes, message); }
@@ -167,6 +168,7 @@ unsigned GsRenderer::picture_width() const { return impl_->picture ? impl_->pict
 unsigned GsRenderer::picture_height() const { return impl_->picture ? impl_->picture.GetHeight() : 0; }
 const GsRenderStats& GsRenderer::stats() const { return impl_->st; }
 void GsRenderer::reset() { impl_->picture = nullptr; impl_->picture_view = nullptr; if (impl_->hw) impl_->hw->reset(); }
+void GsRenderer::clear_ai_cache() { if (impl_->hw) impl_->hw->clear_ai_cache(); }
 BootCaps GsRenderer::boot_caps() const { return impl_->hw->boot_caps(); }   // AOT precompile (the core exists from the constructor on)
 unsigned GsRenderer::boot_draw_pipelines() const { return impl_->hw->boot_draw_pipelines(); }
 double GsRenderer::boot_ms() const { return impl_->hw->boot_ms(); }

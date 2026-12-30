@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Live-renderer glue of the PSP GE path : the GX-thread of the GE renderer on Aurora's device.
 #include "psp_graphics.hpp"
+#include "gfx/ai_upscale.hpp"
 #include "../../include/nimbus/dev_env.hpp"   // 2.2 NOPROF: dev / capture / profiling switches, NULL in a final release renderer
 #include "../../include/nimbus/pipeline_events.hpp"   // gate_open (the whole-pack preload is a load-path step)
 #include "../../include/nimbus/pack_preload_only.hpp"   // 2.2 per game: the session's game, as the PS2 front end sets it
@@ -63,6 +64,20 @@ bool adapt(void* user, const char* key, unsigned tier, gecore::GeReplacement* ou
   if (!a->fn || !a->fn(a->user, key, tier, &px, &w, &h) || !px) return false;
   out->rgba = px; out->w = w; out->h = h; return true;
 }
+bool psp_ai_encode(void*, const wgpu::CommandEncoder& enc,
+                   const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                   const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
+                   uint32_t border_u, uint32_t border_v, uint8_t mode) {
+  aurora::gfx::scout_v21::UpscaleParams p{};
+  p.width = w;
+  p.height = h;
+  p.format_id = format_id;
+  p.alpha_kind_override = -1;
+  p.border_u = border_u;
+  p.border_v = border_v;
+  return aurora::gfx::ai_upscale::encode_one_view(
+      enc, src_view, dst_view_4x, src_rgba, p, aurora::gfx::ai_upscale::AiMode(mode));
+}
 // RENDER-PERF r5b: frame-completion signal for the PSP host's back-pressure wait (sagas_gx_psp_wait_rendered below). It counts
 // PspGraphics::render() calls, i.e. the same frames as psp_grab.rendered (the hook bumps that right after render()), so the host
 // thread can sleep until the GX thread is under MAX_QUEUED instead of polling nimbus_psp_graphics_info. Output only.
@@ -98,6 +113,10 @@ void PspGraphics::reset() {
   r_.reset(); resident_.clear(); pack_.reset(); translation_.reset();
   packs_prepared_ = pack_tried_ = translation_tried_ = pack_error_logged_ = cache_prepared_ = false;
   translation_index_ = nullptr; previous_base_tier_ = -1;
+  aurora::gfx::ai_upscale::set_hd_pack_loaded(false);
+}
+void PspGraphics::clear_ai_cache() {
+  if (r_) r_->clear_ai_cache();
 }
 void PspGraphics::prepare() {
   if (!aurora::webgpu::g_device) return;
@@ -302,8 +321,22 @@ bool PspGraphics::render(const PspFrame& f, unsigned scale, unsigned tier, unsig
   }
   previous_base_tier_=int(tier);
   o.resolver = (pack_ || english) ? adapt : nullptr; o.resolver_user = &g_adapter; o.key_index = kidx;
+  // Live AI upscaling: hard-locked OFF whenever any HD texture pack or resolver is loaded.
+  const bool hd_pack = bool(pack_) || bool(resolver_);
+  aurora::gfx::ai_upscale::set_hd_pack_loaded(hd_pack);
+  const auto ai_m = hd_pack ? aurora::gfx::ai_upscale::AiMode::Off : aurora::gfx::ai_upscale::effective_mode();
+  o.ai = {};
+  if (ai_m != aurora::gfx::ai_upscale::AiMode::Off) {
+    o.ai.mode = uint8_t(ai_m);
+    o.ai.frame_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
+    o.ai.max_dim = aurora::gfx::ai_upscale::max_dim(ai_m);
+    o.ai.max_pixels = aurora::gfx::ai_upscale::max_pixels(ai_m);
+    o.ai.encode = &psp_ai_encode;
+    o.ai.user = nullptr;
+  }
   if (o.text_runs != r_->options().text_runs || o.retain_translation_sources != r_->options().retain_translation_sources || o.scale != r_->options().scale || o.tier != r_->options().tier || o.resolver != r_->options().resolver || o.key_index != r_->options().key_index || o.outline_scale != r_->options().outline_scale || o.shadow_enhanced != r_->options().shadow_enhanced || o.ki_style != r_->options().ki_style || o.ink_width != r_->options().ink_width
-      || o.linear_present != r_->options().linear_present || !gecore::same_look(o.look, r_->options().look) || !gecore::same_touch_hud(o.touch_hud, r_->options().touch_hud)) r_->set_options(o);   // LOOK: + look / present
+      || o.linear_present != r_->options().linear_present || !gecore::same_look(o.look, r_->options().look) || !gecore::same_touch_hud(o.touch_hud, r_->options().touch_hud)
+      || o.ai.mode != r_->options().ai.mode || o.ai.encode != r_->options().ai.encode) r_->set_options(o);   // LOOK: + look / present / live AI
   const bool ok = r_->render(f.ref.frame, f.ref.frame->total_bytes, f.pre.get());
   // FIX17 (netplay READY): ready once a frame was rendered. AOT precompile: every pipeline exists since prepare(): there is no warm list to drain.
   if (!g_ready.load(std::memory_order_relaxed)) g_ready.store(1, std::memory_order_release);

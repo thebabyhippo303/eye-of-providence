@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Live-renderer glue of the PS2 GS path (lane GS): the GX-thread owner of gscore on Aurora's device.
 #include "ps2_graphics.hpp"
+#include "gfx/ai_upscale.hpp"
 #include "../../include/nimbus/dev_env.hpp"   // 2.2 NOPROF: dev / capture / profiling switches, NULL in a final release renderer
 #include "gscore/gs_boot.hpp"
 #include "gscore/gs_precompile.hpp"   // AOT precompile: build_boot_set / boot_counts of the PS2 core
@@ -46,6 +47,20 @@ struct DoneSignal {
 // that already submits the present blit, so the blit of a picture always follows the packets that drew it (one FIFO). No-op for other games.
 void ps2_submit_on_render_worker(void*, std::function<void()>&& work) { aurora::gfx::render_worker::enqueue_work(std::move(work)); }
 void ps2_set_submit_exec(gscore::GsRenderer& r) { gscore::GsSubmitExec e; e.enqueue = &ps2_submit_on_render_worker; r.set_submit_exec(e); }
+bool ps2_ai_encode(void*, const wgpu::CommandEncoder& enc,
+                   const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                   const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
+                   uint32_t border_u, uint32_t border_v, uint8_t mode) {
+  aurora::gfx::scout_v21::UpscaleParams p{};
+  p.width = w;
+  p.height = h;
+  p.format_id = format_id;
+  p.alpha_kind_override = -1;
+  p.border_u = border_u;
+  p.border_v = border_v;
+  return aurora::gfx::ai_upscale::encode_one_view(
+      enc, src_view, dst_view_4x, src_rgba, p, aurora::gfx::ai_upscale::AiMode(mode));
+}
 }  // namespace
 void ps2_stats_from(const gscore::GsRenderStats& s, NimbusPs2GfxStats* o) {
   const auto& c = s.core;
@@ -56,7 +71,8 @@ void ps2_stats_from(const gscore::GsRenderStats& s, NimbusPs2GfxStats* o) {
 Ps2Graphics::Ps2Graphics() = default;
 Ps2Graphics::~Ps2Graphics() = default;
 void Ps2Graphics::set_resolver(NimbusPs2GfxTextureResolver fn, void* user) { resolver_ = fn; resolver_user_ = user; }
-void Ps2Graphics::reset() { r_.reset(); pre_tried_ = false; pre_state_ = 0; pre_ok_ = false; }   // (the stock of a preloaded pack goes with the renderer)
+void Ps2Graphics::reset() { r_.reset(); pre_tried_ = false; pre_state_ = 0; pre_ok_ = false; aurora::gfx::ai_upscale::set_hd_pack_loaded(false); }   // (the stock of a preloaded pack goes with the renderer)
+void Ps2Graphics::clear_ai_cache() { if (r_) r_->clear_ai_cache(); }
 void Ps2Graphics::prepare(const char* game_id) {
   nimbus::packs::set_game(game_id ? game_id : "");   // 2.2 per game: a preload-only game takes a finished compressed pack only
   const auto rule = gscore::precompile::stencil_for(game_id ? game_id : "");
@@ -166,6 +182,19 @@ bool Ps2Graphics::render(const Ps2Frame& f, unsigned scale, unsigned tier) {
       out->rgba = r.rgba; out->w = r.w; out->h = r.h; out->levels = 1; return true; };
     o.resolver_user = pack_.get();
   } else { o.resolver = nullptr; o.resolver_user = nullptr; }
+  // Live AI upscaling: hard-locked OFF whenever any HD texture pack, preloaded pack, or resolver is loaded.
+  const bool hd_pack = bool(resolver_) || bool(pack_) || pre_ok_;
+  aurora::gfx::ai_upscale::set_hd_pack_loaded(hd_pack);
+  const auto ai_m = hd_pack ? aurora::gfx::ai_upscale::AiMode::Off : aurora::gfx::ai_upscale::effective_mode();
+  o.ai = {};
+  if (ai_m != aurora::gfx::ai_upscale::AiMode::Off) {
+    o.ai.mode = uint8_t(ai_m);
+    o.ai.frame_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
+    o.ai.max_dim = aurora::gfx::ai_upscale::max_dim(ai_m);
+    o.ai.max_pixels = aurora::gfx::ai_upscale::max_pixels(ai_m);
+    o.ai.encode = &ps2_ai_encode;
+    o.ai.user = nullptr;
+  }
   r_->set_options(o);
 #ifndef NIMBUS_FINAL_RELEASE   // 2.2 NOPROF: render timers, stats lines, the frame-interval log and the picture hash: dev / test renderers only
   static double g_render_ms = 0; const auto rT0 = std::chrono::steady_clock::now();

@@ -50,6 +50,7 @@ class Ps2Graphics {
   unsigned perf_options_available() const;
   void set_depth_blur(bool on) { depth_blur_ = on; }   // 2.1 (Budokai Tenkaichi 3, F1 "Distance blur", default off): the game's blur of distant things
   void reset();
+  void clear_ai_cache();
   // 2.0 GS B3: before play (the pipeline gate): create the GS renderer and build its prewarm keys and whole warm list on the creation pool.
   // game_id: the PS2 game of this session. Its own choices (gscore/gs_precompile.hpp kGameChoices: the stencil rule) go to the core with
   // every frame; an id without a row aborts (there is no default).

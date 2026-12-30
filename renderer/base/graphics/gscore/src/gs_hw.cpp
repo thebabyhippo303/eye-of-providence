@@ -472,6 +472,34 @@ struct GsHw::Impl {
   // dev (2.1): GSCORE_PROF_SIG=1 adds the GS state of a pass's first draw (frame block, texture block / PSM, ALPHA) to its SAGAS_GPU_PROF name
   const bool prof_sig = NIMBUS_DEVENV("GSCORE_PROF_SIG") != nullptr; std::string pass_sig;
   unsigned scale = 1, want_scale = 1; bool exact = false; unsigned tier = 0; GsTextureResolver resolver = nullptr; void* resolver_user = nullptr;
+  GsAiUpscaler ai{};
+  struct AiEntry { wgpu::Texture tex; wgpu::TextureView view; uint32_t w = 0, h = 0; uint64_t used = 0; int const_alpha = -1; bool half_alpha = false; };
+  struct AiSlotHist { uint64_t frame = 0, key = 0; };
+  std::unordered_map<uint64_t, AiEntry> aicache;
+  std::unordered_map<uint64_t, AiSlotHist> ai_slot_hist;
+  uint32_t ai_frame_dispatches = 0;
+  static uint32_t ps2_psm_to_format_id(uint8_t psm) {
+    switch (psm) {
+      case PSMCT32:
+      case PSMCT24: return 0;   // rgba8_direct
+      case PSMCT16:
+      case PSMCT16S: return 8;  // ps2_ct16
+      case PSMT8:
+      case PSMT8H: return 7;    // ps2_t8
+      case PSMT4:
+      case PSMT4HL:
+      case PSMT4HH: return 6;   // ps2_t4
+      default: return 18;
+    }
+  }
+  void clear_ai_cache_impl() {
+    if (!aicache.empty() || !ai_slot_hist.empty()) {
+      aicache.clear();
+      ai_slot_hist.clear();
+      upload_selections.next_frame();
+      bg1_clear();
+    }
+  }
   uint32_t max_dim = 8192;
 
   // GPU objects created once (the >1 MB ones: LM 4 MB, rings, palette 1 MB, readback 4 MB)
@@ -2076,6 +2104,7 @@ struct GsHw::Impl {
       for (uint32_t q = 0; q < tr.src.n_up && q < 8; q++) { auto u = ups.find(tr.src.up_id[q]); if (u != ups.end()) { const NimbusGsUpload& H = u->second.h;
         k = mix64(k, H.hash ^ (uint64_t(H.dbp_block) << 40) ^ (uint64_t(H.dbw) << 32) ^ (uint64_t(H.dpsm) << 24) ^ (uint64_t(H.x) << 12) ^ H.y); k = mix64(k, uint64_t(H.w) | uint64_t(H.h) << 16); } }
       auto it = tcache.find(k);
+      std::vector<uint32_t> decoded_px;
       if (it == tcache.end()) {
 #ifndef NIMBUS_FINAL_RELEASE
         const auto tt0 = std::chrono::steady_clock::now();
@@ -2087,18 +2116,18 @@ struct GsHw::Impl {
         TexEntry e; e.w = w; e.h = h; e.indexed = false;
         // 2.1 dev (GSCORE_DBG_TEXSLOW=ms): a new texture that takes that long, with where the time went (2026-11-13: the dips on ki effects)
         static const double dbg_ts = [] { const char* e_ = NIMBUS_DEVENV("GSCORE_DBG_TEXSLOW"); return e_ ? std::atof(e_) : 0.0; }();
-        std::vector<uint32_t> px; decode_upload_tex(decode, ta, &px); const double d0 = ms_since(tt0);
-        int a = 0, lo = 255; for (uint32_t v : px) { a = std::max(a, int(v >> 24)); lo = std::min(lo, int(v >> 24)); } e.max_alpha = a; e.min_alpha = lo;
+        decode_upload_tex(decode, ta, &decoded_px); const double d0 = ms_since(tt0);
+        int a = 0, lo = 255; for (uint32_t v : decoded_px) { a = std::max(a, int(v >> 24)); lo = std::min(lo, int(v >> 24)); } e.max_alpha = a; e.min_alpha = lo;
         if (tri22 && a > 128 && w >= 16u && h >= 16u) {   // 2.2: where in the texture the alpha is over 0x80 (amax_of: a draw that reads only cells at or under 0x80 blends in hardware)
           const uint32_t cw = (w + 7u) / 8u, chn = (h + 7u) / 8u; e.acell.assign(size_t(cw) * chn, 0);
-          for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) { uint8_t& m = e.acell[size_t(y / 8u) * cw + x / 8u]; m = std::max(m, uint8_t(px[size_t(y) * w + x] >> 24)); }
+          for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) { uint8_t& m = e.acell[size_t(y / 8u) * cw + x / 8u]; m = std::max(m, uint8_t(decoded_px[size_t(y) * w + x] >> 24)); }
         }
         const double d1 = ms_since(tt0);
         const bool stocked = tpool_take(w, h, &e.tex, &e.view, w * h <= 128u * 128u ? 8u : 4u);
         if (stocked) { st.tex_made++; st.tex_made_px += uint64_t(w) * h; }
         else e.tex = texture(w, h, wgpu::TextureFormat::RGBA8Unorm, wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst, "gscore texture (expanded)");
         const double d2 = ms_since(tt0);
-        upload_texture(e.tex, px.data(), w, h, 4); const double d3 = ms_since(tt0);
+        upload_texture(e.tex, decoded_px.data(), w, h, 4); const double d3 = ms_since(tt0);
         if (!stocked) e.view = e.tex.CreateView();
         const double d4 = ms_since(tt0);
         if (dbg_ts > 0 && d4 >= dbg_ts) std::fprintf(stderr, "[texslow] f%llu %.1f ms: decode %.1f alpha scan %.1f CreateTexture %.1f upload %.1f CreateView %.1f | %ux%u psm %x tbp %u tbw %u uploads %u indexed %d\n",
@@ -2106,6 +2135,106 @@ struct GsHw::Impl {
         it = tcache.emplace(k, e).first; st.tex_cpu_decodes++;
       } else st.tex_cache_hits++;
       it->second.used = frame_no;
+      // Live real-time AI upscaling (Scout V2.1 / Worker V2): never active when an HD texture pack is loaded or in exact oracle mode.
+      const bool hd_pack_active = pre_on || (resolver != nullptr && tier > 0u);
+      if (!hd_pack_active && !exact && ai.mode != 0u && ai.encode &&
+          w >= 8u && h >= 8u && w <= ai.max_dim && h <= ai.max_dim &&
+          uint64_t(w) * h <= ai.max_pixels && w * 4u <= max_dim && h * 4u <= max_dim) {
+        const uint64_t ak = mix64(k, uint64_t(ai.mode) ^ 0xA1B2C3D4u);
+        auto ait = aicache.find(ak);
+        if (ait == aicache.end()) {
+          const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
+          auto& hist = ai_slot_hist[slot_id];
+          const bool is_streaming = hist.key != 0u && hist.key != k && frame_no >= hist.frame && (frame_no - hist.frame) <= 8u;
+          hist.frame = frame_no;
+          hist.key = k;
+          if (!is_streaming && (ai.frame_budget == 0u || ai_frame_dispatches < ai.frame_budget)) {
+            if (decoded_px.empty()) decode_upload_tex(decode, ta, &decoded_px);
+            const int amin = it->second.min_alpha;
+            const int amax = it->second.max_alpha;
+            const bool const_a = (amin == amax);
+            const bool half_a = (!const_a && amax <= 128);
+            auto ai_in = std::make_shared<std::vector<uint8_t>>(size_t(w) * h * 4u);
+            uint8_t* dstp = ai_in->data();
+            for (size_t i = 0; i < size_t(w) * h; ++i) {
+              const uint32_t v = decoded_px[i];
+              const uint32_t a8 = (v >> 24) & 255u;
+              dstp[i * 4u + 0u] = uint8_t(v & 255u);
+              dstp[i * 4u + 1u] = uint8_t((v >> 8) & 255u);
+              dstp[i * 4u + 2u] = uint8_t((v >> 16) & 255u);
+              dstp[i * 4u + 3u] = const_a ? 255u : (half_a ? uint8_t(std::min<uint32_t>(255u, (a8 * 255u + 64u) / 128u)) : uint8_t(a8));
+            }
+            wgpu::Texture src_tex = texture(w, h, wgpu::TextureFormat::RGBA8Unorm,
+                                            wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
+                                            "gscore AI 1x src");
+            wgpu::TextureView src_view = src_tex.CreateView();
+            upload_texture(src_tex, ai_in->data(), w, h, 4);
+            AiEntry ae;
+            ae.w = w * 4u;
+            ae.h = h * 4u;
+            ae.used = frame_no;
+            ae.const_alpha = const_a ? amin : -1;
+            ae.half_alpha = half_a;
+            ae.tex = texture(ae.w, ae.h, wgpu::TextureFormat::RGBA8Unorm,
+                             wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopyDst,
+                             "gscore AI 4x texture");
+            ae.view = ae.tex.CreateView();
+            end_pass();
+            const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
+            const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
+            const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
+            if (sub_rec) {
+              auto fn = ai.encode;
+              void* usr = ai.user;
+              const uint8_t mode_v = ai.mode;
+              wgpu::TextureView dst_v = ae.view;
+              sub_r.fn([fn, usr, src_tex, src_view, dst_v, ai_in, w, h, fmt_id, bu, bv, mode_v](SubCtx& ctx, SubPacket&) {
+                fn(usr, ctx.encoder(), src_view, dst_v, ai_in->data(), w, h, fmt_id, bu, bv, mode_v);
+              });
+            } else {
+              ai.encode(ai.user, enc.e, src_view, ae.view, ai_in->data(), w, h, fmt_id, bu, bv, ai.mode);
+            }
+            ai_frame_dispatches++;
+            ait = aicache.emplace(ak, std::move(ae)).first;
+          }
+        }
+        if (ait != aicache.end()) {
+          ait->second.used = frame_no;
+          out->mode = 3;
+          out->f = ait->second.view;
+          out->tfmt = 0;
+          out->tscale = 1.0f;
+          out->rt = nullptr;
+          out->te = nullptr;
+          out->hd_linear = true;
+          out->hd_repeat = (texcl.wms == 0 || texcl.wmt == 0);
+          out->tint = false;
+          out->tint_a[0] = out->tint_a[1] = out->tint_a[2] = out->tint_a[3] = 1.0f;
+          out->tint_b[0] = out->tint_b[1] = out->tint_b[2] = out->tint_b[3] = 0.0f;
+          if (transform) {
+            out->tint = !transform->ident;
+            std::memcpy(out->tint_a, transform->a, sizeof out->tint_a);
+            std::memcpy(out->tint_b, transform->b, sizeof out->tint_b);
+            const auto& range = clut_memo(t, ta, tr.hw);
+            out->max_alpha = range.hi;
+            out->min_alpha = range.lo;
+            palette_transform_hits++;
+          } else {
+            out->max_alpha = it->second.max_alpha;
+            out->min_alpha = it->second.min_alpha;
+          }
+          if (ait->second.const_alpha >= 0) {
+            out->tint = true;
+            const float ca = float(ait->second.const_alpha) / 255.0f;
+            out->tint_b[3] = std::clamp(out->tint_a[3] * ca + out->tint_b[3], 0.0f, 1.0f);
+            out->tint_a[3] = 0.0f;
+          } else if (ait->second.half_alpha) {
+            out->tint = true;
+            out->tint_a[3] *= (128.0f / 255.0f);
+          }
+          return remember_upload();
+        }
+      }
       out->mode = 2; out->f = it->second.view; out->tfmt = 0; out->tscale = 1.0f; out->rt = nullptr; out->max_alpha = it->second.max_alpha; out->min_alpha = it->second.min_alpha; out->te = &it->second;
       if (transform) {
         out->mode = 3; out->hd_repeat = texcl.wms == 0; out->hd_linear = true;
@@ -4325,7 +4454,7 @@ struct U { o: vec2<i32>, s: i32, pad: i32 };
       std::fprintf(stderr, "[gscore] a frame arrived before the core was told a stencil rule (GsRenderOptions::stencil_rule): the frame is not drawn\n");
       cs.invalid_frames++; return false;
     }
-    cs.frames++; frame_no++; hd_bytes_frame = 0; cur_hidden = (f->flags & NGS_FRAME_HIDDEN) != 0; cur_seq = f->frame_seq; dbg_field = f->field; dbg_ord = 0;
+    cs.frames++; frame_no++; hd_bytes_frame = 0; ai_frame_dispatches = 0; cur_hidden = (f->flags & NGS_FRAME_HIDDEN) != 0; cur_seq = f->frame_seq; dbg_field = f->field; dbg_ord = 0;
     cur_f = f;
     date_prescan(*f);
     snapshot_prescan(*f);
@@ -4449,6 +4578,25 @@ struct U { o: vec2<i32>, s: i32, pad: i32 };
       std::nth_element(uses.begin(), uses.begin() + uses.size() / 2, uses.end()); const uint64_t cut = uses[uses.size() / 2];
       for (auto it = hdcache.begin(); it != hdcache.end();) { if (it->second.used < cut) { tpool_give(it->second); it = hdcache.erase(it); } else ++it; }
     }
+    if (!aicache.empty()) {
+      static constexpr uint64_t kAiBytesBudget = 256ull << 20;
+      uint64_t abytes = 0;
+      for (auto it = aicache.begin(); it != aicache.end();) {
+        if (frame_no - it->second.used > 300u) it = aicache.erase(it);
+        else { abytes += uint64_t(it->second.w) * it->second.h * 4u; ++it; }
+      }
+      if (abytes > kAiBytesBudget || aicache.size() > 384u) {
+        std::vector<std::pair<uint64_t, uint64_t>> byage;
+        byage.reserve(aicache.size());
+        for (const auto& kv : aicache) if (kv.second.used != frame_no) byage.emplace_back(kv.second.used, kv.first);
+        std::sort(byage.begin(), byage.end());
+        for (const auto& a : byage) {
+          if (abytes <= kAiBytesBudget && aicache.size() <= 320u) break;
+          auto it = aicache.find(a.second);
+          if (it != aicache.end()) { abytes -= uint64_t(it->second.w) * it->second.h * 4u; aicache.erase(it); }
+        }
+      }
+    }
     if (tpool_on && frame_no % 600u == 0u) { uint64_t made, ready = 0; { std::lock_guard<std::mutex> lk(tpool->m); made = tpool->made; for (auto& kv : tpool->ready) ready += kv.second.size(); }
       std::fprintf(stderr, "[gscore] texture stock: %llu taken, %llu not in stock (made by the renderer thread), %llu given back by the caches, %llu made by the submit thread, %llu ready, HD textures that waited a frame %llu\n",
         (unsigned long long)tpool_hits, (unsigned long long)tpool_misses, (unsigned long long)tpool_recycled, (unsigned long long)made, (unsigned long long)ready, (unsigned long long)tpool_hd_waited);
@@ -4459,6 +4607,15 @@ struct U { o: vec2<i32>, s: i32, pad: i32 };
 GsHw::GsHw(wgpu::Device d, wgpu::Queue q, uint32_t gs21) : I(std::make_unique<Impl>(std::move(d), std::move(q), gs21)) {}
 void GsHw::set_depth_blur(bool on) { I->fog_draw = on; }
 void GsHw::set_perf_options(uint32_t bits) { I->set_perf(bits); }
+void GsHw::set_ai(const GsAiUpscaler& ai) {
+  const bool mode_changed = (ai.mode != I->ai.mode || ai.encode != I->ai.encode);
+  I->ai = ai;
+  if (mode_changed) {
+    if (ai.mode == 0u) I->clear_ai_cache_impl();
+    else { I->upload_selections.next_frame(); I->bg1_clear(); }
+  }
+}
+void GsHw::clear_ai_cache() { I->clear_ai_cache_impl(); }
 bool GsHw::pack_preload_begin(uint64_t expected_bytes, std::string* message) { return I->pre_begin(expected_bytes, message); }
 bool GsHw::pack_preload_texture(const char* name, unsigned tier, const GsPackImage& image, std::string* message) { return I->pre_texture(name, tier, image, message); }
 bool GsHw::pack_preload_finish(std::string* message) { return I->pre_finish(message); }
@@ -4519,7 +4676,7 @@ double GsHw::boot_ms() const { return I->boot_ms; }
 void GsHw::reset() {
   I->sweep_pending.live=false;
   I->end_pass(); I->sub_drain();   // 2.1: no-op without kGs21SubmitThread
-  I->sv_valid = false; I->sv_stale = false; I->sv_T = I->sv_Z = nullptr; I->targets.clear(); I->tmap.clear(); I->tcache.clear(); I->hdcache.clear(); I->hd_seen.clear(); I->st.hd_unique = 0; I->bg1_clear();
+  I->sv_valid = false; I->sv_stale = false; I->sv_T = I->sv_Z = nullptr; I->targets.clear(); I->tmap.clear(); I->tcache.clear(); I->hdcache.clear(); I->clear_ai_cache_impl(); I->hd_seen.clear(); I->st.hd_unique = 0; I->bg1_clear();
   I->ups.clear(); I->states.clear(); I->exts.clear(); I->trecs.clear(); I->texrecs.clear(); I->display = DisplayRect{}; I->have_disp1 = I->have_disp2 = I->have_last_target = false;
   I->pal_cur = 0; I->clut_tainted = false; I->slot_hash.fill(0); I->pal_by_hash.clear();
 }

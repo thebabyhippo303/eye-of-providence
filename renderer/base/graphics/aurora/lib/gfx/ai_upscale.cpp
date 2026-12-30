@@ -367,7 +367,7 @@ void encode_jobs(const wgpu::CommandEncoder& enc, const std::vector<Job>& jobs) 
       wp.alpha_kind_override = j.params.alpha_kind_override;
       wp.border_u = j.params.border_u;
       wp.border_v = j.params.border_v;
-      wp.is_gc_block = true;
+      wp.is_gc_block = (j.params.format_id == 1u);
       const bool ok = (j.src_partner && j.dst_partner)
                           ? up->encode_dual_ia8(enc, j.src->sampleTextureView, j.src_partner->sampleTextureView,
                                                 j.dst->sampleTextureView, j.dst_partner->sampleTextureView,
@@ -399,11 +399,24 @@ bool encode_one_view(const wgpu::CommandEncoder& enc, const wgpu::TextureView& s
     sp.alpha_kind_override = 0;
   }
 
+  static uint64_t raw_scout_count = 0;
+  static uint64_t raw_worker_count = 0;
+
   std::lock_guard<std::mutex> lk(g_upscalers_mtx);
   if (m == AiMode::Scout) {
     auto* up = shared_scout_locked();
     if (!up || !up->ready()) return false;
-    return up->encode(enc, src_view, dst_view_4x, sp);
+    const bool ok = up->encode(enc, src_view, dst_view_4x, sp);
+    if (ok) {
+      ++raw_scout_count;
+      if (raw_scout_count <= 6u || raw_scout_count % 50u == 0u) {
+        ai_log("[ai-upscale] Scout V2.1 (raw) #%llu (%ux%u -> %ux%u fmt=%u %s)",
+               static_cast<unsigned long long>(raw_scout_count),
+               sp.width, sp.height, sp.width * 4u, sp.height * 4u,
+               sp.format_id, up->using_f16() ? "f16" : "fp32");
+      }
+    }
+    return ok;
   }
   if (m == AiMode::Worker) {
     auto* up = shared_worker_locked();
@@ -413,11 +426,21 @@ bool encode_one_view(const wgpu::CommandEncoder& enc, const wgpu::TextureView& s
     wp.format_id = sp.format_id;
     wp.alpha_kind_override = sp.alpha_kind_override;
     wp.border_u = sp.border_u; wp.border_v = sp.border_v;
-    wp.is_gc_block = true;
+    wp.is_gc_block = (sp.format_id == 1u);
     const auto cf = src_rgba_opt
                         ? worker_v2_rt::extract_cond_features(src_rgba_opt, sp.width, sp.height, sp.alpha_kind_override)
                         : worker_v2_rt::CondFeatures{};
-    return up->encode(enc, src_view, dst_view_4x, cf, wp);
+    const bool ok = up->encode(enc, src_view, dst_view_4x, cf, wp);
+    if (ok) {
+      ++raw_worker_count;
+      if (raw_worker_count <= 6u || raw_worker_count % 50u == 0u) {
+        ai_log("[ai-upscale] Worker V2 (raw) #%llu (%ux%u -> %ux%u fmt=%u %s)",
+               static_cast<unsigned long long>(raw_worker_count),
+               sp.width, sp.height, sp.width * 4u, sp.height * 4u,
+               sp.format_id, up->using_f16() ? "f16" : "fp32");
+      }
+    }
+    return ok;
   }
   return false;
 }

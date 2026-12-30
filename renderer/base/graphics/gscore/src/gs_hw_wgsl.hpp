@@ -160,11 +160,16 @@ fn texel(xi: i32, yi: i32) -> vec4<u32> {
   }
   return c;
 }
+fn hd_tint(c: vec4<f32>) -> vec4<f32> {
+  if ((flags() & 131072u) == 0u) { return c; }
+  let p = unpack2x16float(D.f1.x); let q = unpack2x16float(D.f1.y); let r = unpack2x16float(D.f1.z); let s = unpack2x16float(D.f1.w);
+  return clamp(c * vec4<f32>(p.x, p.y, q.x, s.x) + vec4<f32>(q.y, r.x, r.y, s.y), vec4<f32>(0.0), vec4<f32>(1.0));
+}
 fn sample_tex(u: f32, v: f32) -> vec4<u32> {
   let fl = flags();
-  if (texmode() == 3u) {   // HD replacement: normalised, filtered (tier art), alpha in the original's range
+  if (texmode() == 3u) {   // HD replacement / live AI: normalised, filtered, alpha in the original's range
     let w = f32(D.f0.w & 0xFFFFu); let h = f32(D.f0.w >> 16u);
-    let c = textureSampleLevel(TEXF, SMP, vec2<f32>(u / w, v / h), 0.0);
+    let c = hd_tint(textureSampleLevel(TEXF, SMP, vec2<f32>(u / w, v / h), 0.0));
     return vec4<u32>(round(clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0));
   }
   // TEXEL_EPS: triangle STQ/UV come from f32 interpolation, which lands just below an exact integer texel coordinate where the GS
@@ -313,7 +318,8 @@ fn msb_gate(a: u32) {
     var tc: vec2<f32>;
     if (texmode() == 3u) { tc = vec2<f32>(u / f32(D.f0.w & 0xFFFFu), v / f32(D.f0.w >> 16u)); }
     else { tc = vec2<f32>(u, v) / vec2<f32>(textureDimensions(TEXF)); }
-    let t = textureSampleLevel(TEXF, SMP, tc, 0.0);
+    var t = textureSampleLevel(TEXF, SMP, tc, 0.0);
+    if (texmode() == 3u) { t = hd_tint(t); }
     var vc: vec4<f32>;
     if ((fl & 8u) != 0u) { vc = i.col / 255.0; } else { vc = vec4<f32>(unpack4(i.fcol)) / 255.0; }
     if (tfx_mode() == 1u) { return vec4<f32>(t.xyz, select(vc.w, t.w, tcc_on())); }

@@ -54,6 +54,7 @@ class PspGraphics {
   // 2.2 LOCALPLAY: false for console 2's renderer of a one-window LOCAL 2 PLAYERS session (its frames are not counted for this host's back-pressure wait)
   void set_counts_done(bool v) { counts_done_ = v; }
   void reset();
+  void clear_ai_cache();
   void set_text_language(int language) { text_language_ = language == 1 ? 1 : 0; }
   // AOT precompile (plan step 3): before play: create the GE renderer, whose constructor builds EVERY pipeline of the PSP core (the boot
   // set). Nothing is created after it (nimbus::pipes::lock()). Reached through nimbus::precompile::build_boot_set_for(Console::PSP, game id, PspBootArgs).
