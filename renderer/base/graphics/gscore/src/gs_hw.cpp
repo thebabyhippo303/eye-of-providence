@@ -475,7 +475,7 @@ struct GsHw::Impl {
   GsAiUpscaler ai{};
   struct AiEntry { wgpu::Texture tex; wgpu::TextureView view; uint32_t w = 0, h = 0; uint64_t used = 0; int const_alpha = -1; bool half_alpha = false; };
   struct AiPendingMeta { uint32_t w = 0, h = 0; int const_alpha = -1; bool half_alpha = false; uint64_t queued_frame = 0; };
-  struct AiSlotHist { uint64_t frame = 0, k0 = 0, k1 = 0, stream_until = 0; };
+  struct AiSlotHist { uint64_t frame = 0, last_key = 0, stream_until = 0; uint32_t streak = 0; };
   std::unordered_map<uint64_t, AiEntry> aicache;
   std::unordered_map<uint64_t, AiPendingMeta> ai_pending;
   std::unordered_map<uint64_t, AiSlotHist> ai_slot_hist;
@@ -2156,8 +2156,9 @@ struct GsHw::Impl {
       for (uint32_t q = 0; q < tr.src.n_up && q < 8; q++) { auto u = ups.find(tr.src.up_id[q]); if (u != ups.end()) { const NimbusGsUpload& H = u->second.h;
         k = mix64(k, H.hash ^ (uint64_t(H.dbp_block) << 40) ^ (uint64_t(H.dbw) << 32) ^ (uint64_t(H.dpsm) << 24) ^ (uint64_t(H.x) << 12) ^ H.y); k = mix64(k, uint64_t(H.w) | uint64_t(H.h) << 16); } }
       auto it = tcache.find(k);
+      const bool base_tcache_miss = (it == tcache.end());
       std::vector<uint32_t> decoded_px;
-      if (it == tcache.end()) {
+      if (base_tcache_miss) {
 #ifndef NIMBUS_FINAL_RELEASE
         const auto tt0 = std::chrono::steady_clock::now();
         struct Acc { double& d; std::chrono::steady_clock::time_point t; ~Acc() { d += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); } } acc{st.ms_tex_cpu, tt0};
@@ -2231,41 +2232,45 @@ struct GsHw::Impl {
           return remember_upload();
         }
         // Cache miss: draw 1x original immediately and enqueue asynchronously to background AI worker.
-        const uint32_t max_enq = decoded_px.empty() ? 2u : 4u;
-        if (ai_pending.find(ak) == ai_pending.end() && ai_pending.size() < 64u && ai_enqueues_this_frame < max_enq) {
-          const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
-          auto& hist = ai_slot_hist[slot_id];
-          const bool seen_recent = (k == hist.k0 || k == hist.k1);
-          if (!seen_recent && hist.k0 != 0u && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
-            hist.stream_until = frame_no + 30u;
+        const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
+        auto& hist = ai_slot_hist[slot_id];
+        if (base_tcache_miss) {
+          if (hist.last_key != 0u && k != hist.last_key && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
+            hist.streak++;
+            if (hist.streak >= 2u) hist.stream_until = frame_no + 30u;
+          } else if (frame_no > hist.frame && (frame_no - hist.frame) > 12u) {
+            hist.streak = 0u;
           }
-          const bool is_streaming = (frame_no <= hist.stream_until);
-          if (!seen_recent) { hist.k1 = hist.k0; hist.k0 = k; }
-          if (frame_no > hist.frame || hist.frame == 0u) hist.frame = frame_no;
-          if (!is_streaming) {
-            if (decoded_px.empty()) decode_upload_tex(decode, ta, &decoded_px);
-            const int amin = it->second.min_alpha;
-            const int amax = it->second.max_alpha;
-            const bool const_a = (amin == amax);
-            const bool half_a = (!const_a && amax <= 128);
-            std::vector<uint8_t> ai_in(size_t(w) * h * 4u);
-            uint8_t* dstp = ai_in.data();
-            for (size_t i = 0; i < size_t(w) * h; ++i) {
-              const uint32_t v = decoded_px[i];
-              const uint32_t a8 = (v >> 24) & 255u;
-              dstp[i * 4u + 0u] = uint8_t(v & 255u);
-              dstp[i * 4u + 1u] = uint8_t((v >> 8) & 255u);
-              dstp[i * 4u + 2u] = uint8_t((v >> 16) & 255u);
-              dstp[i * 4u + 3u] = const_a ? 255u : (half_a ? uint8_t(std::min<uint32_t>(255u, (a8 * 255u + 64u) / 128u)) : uint8_t(a8));
-            }
-            const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
-            const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
-            const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
-            const int32_t ak_ov = ai_opaque_draw ? 0 : -1;
-            if (ai.enqueue(ai.user, ak, ai.mode, ai_in.data(), w, h, fmt_id, bu, bv, ak_ov)) {
-              ai_pending.emplace(ak, AiPendingMeta{w, h, const_a ? amin : -1, half_a, frame_no});
-              ++ai_enqueues_this_frame;
-            }
+          if (frame_no > hist.frame || hist.frame == 0u) {
+            hist.frame = frame_no;
+            hist.last_key = k;
+          }
+        }
+        const uint32_t max_enq = decoded_px.empty() ? 2u : 4u;
+        if (frame_no > hist.stream_until && ai_pending.find(ak) == ai_pending.end() &&
+            ai_pending.size() < 64u && ai_enqueues_this_frame < max_enq) {
+          if (decoded_px.empty()) decode_upload_tex(decode, ta, &decoded_px);
+          const int amin = it->second.min_alpha;
+          const int amax = it->second.max_alpha;
+          const bool const_a = (amin == amax);
+          const bool half_a = (!const_a && amax <= 128);
+          std::vector<uint8_t> ai_in(size_t(w) * h * 4u);
+          uint8_t* dstp = ai_in.data();
+          for (size_t i = 0; i < size_t(w) * h; ++i) {
+            const uint32_t v = decoded_px[i];
+            const uint32_t a8 = (v >> 24) & 255u;
+            dstp[i * 4u + 0u] = uint8_t(v & 255u);
+            dstp[i * 4u + 1u] = uint8_t((v >> 8) & 255u);
+            dstp[i * 4u + 2u] = uint8_t((v >> 16) & 255u);
+            dstp[i * 4u + 3u] = const_a ? 255u : (half_a ? uint8_t(std::min<uint32_t>(255u, (a8 * 255u + 64u) / 128u)) : uint8_t(a8));
+          }
+          const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
+          const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
+          const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
+          const int32_t ak_ov = ai_opaque_draw ? 0 : -1;
+          if (ai.enqueue(ai.user, ak, ai.mode, ai_in.data(), w, h, fmt_id, bu, bv, ak_ov)) {
+            ai_pending.emplace(ak, AiPendingMeta{w, h, const_a ? amin : -1, half_a, frame_no});
+            ++ai_enqueues_this_frame;
           }
         }
       }

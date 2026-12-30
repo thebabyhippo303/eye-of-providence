@@ -411,7 +411,7 @@ struct GeRenderer::Impl {
     uint8_t cls = 5, psm = 0;
     uint64_t queued_frame = 0;
   };
-  struct AiSlotHist { uint64_t frame = 0, h0 = 0, h1 = 0, stream_until = 0; };
+  struct AiSlotHist { uint64_t frame = 0, last_hash = 0, stream_until = 0; uint32_t streak = 0; };
   std::unordered_map<uint64_t, TexEntry> ai_textures;
   std::unordered_map<uint64_t, AiPendingMeta> ai_pending;
   std::unordered_map<uint32_t, AiSlotHist> ai_slot_hist;
@@ -1219,7 +1219,8 @@ struct GeRenderer::Impl {
     const uint64_t audit_hash=texture_audit_field!=UINT64_MAX&&t.level_blob_bytes[0]?nge_xxh64(base+t.level_blob_off[0],t.level_blob_bytes[0],0):0;
     if(texture_audit_field!=UINT64_MAX&&(it==textures.end()||cur_field==texture_audit_field||(audit_hash&&audit_hash!=it->second.audit_texels)))
       std::fprintf(stderr,"[texaudit] field %llu addr %08x psm %u version %016llx content %016llx clut %016llx key %016llx bytes %u raw %016llx cached %016llx hit %u alpha %u\n",(unsigned long long)cur_field,t.addr[0],unsigned(t.psm),(unsigned long long)t.version,(unsigned long long)t.content_hash,(unsigned long long)clut_hash,(unsigned long long)key,t.level_blob_bytes[0],(unsigned long long)audit_hash,(unsigned long long)(it==textures.end()?0:it->second.audit_texels),unsigned(it!=textures.end()),it==textures.end()?0:it->second.amax);
-    if (it == textures.end()) {
+    const bool base_tex_miss = (it == textures.end());
+    if (base_tex_miss) {
     // Language changes invalidate replacement bindings. The decoder may omit
     // unchanged texture bytes; retain their exact source snapshot independently.
     // This opt-in is off for games without a translation component.
@@ -1357,31 +1358,35 @@ struct GeRenderer::Impl {
         it->second.w <= opt.ai.max_dim && it->second.h <= opt.ai.max_dim &&
         uint64_t(it->second.w) * it->second.h <= opt.ai.max_pixels &&
         it->second.w * 4u <= max_tex_dim && it->second.h * 4u <= max_tex_dim) {
+      auto& hist = ai_slot_hist[t.addr[0]];
+      if (base_tex_miss) {
+        const uint64_t cur_hash = t.content_hash ? t.content_hash : key;
+        if (hist.last_hash != 0u && cur_hash != hist.last_hash && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
+          hist.streak++;
+          if (hist.streak >= 2u) hist.stream_until = frame_no + 30u;
+        } else if (frame_no > hist.frame && (frame_no - hist.frame) > 12u) {
+          hist.streak = 0u;
+        }
+        if (frame_no > hist.frame || hist.frame == 0u) {
+          hist.frame = frame_no;
+          hist.last_hash = cur_hash;
+        }
+      }
       const uint64_t ai_key = mix64(key, (uint64_t(opt.ai.mode) | (ai_opaque_draw ? (1ull << 8) : 0ull)) ^ 0xA1E0B057ull);
       auto ai_it = ai_textures.find(ai_key);
       if (ai_it != ai_textures.end()) {
         ai_it->second.last_frame = frame_no;
         b.entry = &ai_it->second;
-      } else if (ai_pending.find(ai_key) == ai_pending.end() && ai_pending.size() < 64u && ai_enqueues_this_frame < 4u &&
+      } else if (frame_no > hist.stream_until && ai_pending.find(ai_key) == ai_pending.end() &&
+                 ai_pending.size() < 64u && ai_enqueues_this_frame < 4u &&
                  it->second.ai_src_rgba && !it->second.ai_src_rgba->empty()) {
-        const uint64_t cur_hash = t.content_hash ? t.content_hash : key;
-        auto& hist = ai_slot_hist[t.addr[0]];
-        const bool seen_recent = (cur_hash == hist.h0 || cur_hash == hist.h1);
-        if (!seen_recent && hist.h0 != 0u && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
-          hist.stream_until = frame_no + 30u;
-        }
-        const bool is_streaming = (frame_no <= hist.stream_until);
-        if (!seen_recent) { hist.h1 = hist.h0; hist.h0 = cur_hash; }
-        if (frame_no > hist.frame || hist.frame == 0u) hist.frame = frame_no;
-        if (!is_streaming) {
-          const uint32_t bu = (twrap & 1u) ? 0u : 1u;
-          const uint32_t bv = ((twrap >> 8u) & 1u) ? 0u : 1u;
-          if (opt.ai.enqueue(opt.ai.user, ai_key, opt.ai.mode, it->second.ai_src_rgba->data(),
-                             it->second.w, it->second.h, psm_to_format_id(it->second.psm),
-                             bu, bv, ai_opaque_draw ? 0 : -1)) {
-            ai_pending.emplace(ai_key, AiPendingMeta{it->second.w, it->second.h, it->second.amax, it->second.cls, it->second.psm, frame_no});
-            ++ai_enqueues_this_frame;
-          }
+        const uint32_t bu = (twrap & 1u) ? 0u : 1u;
+        const uint32_t bv = ((twrap >> 8u) & 1u) ? 0u : 1u;
+        if (opt.ai.enqueue(opt.ai.user, ai_key, opt.ai.mode, it->second.ai_src_rgba->data(),
+                           it->second.w, it->second.h, psm_to_format_id(it->second.psm),
+                           bu, bv, ai_opaque_draw ? 0 : -1)) {
+          ai_pending.emplace(ai_key, AiPendingMeta{it->second.w, it->second.h, it->second.amax, it->second.cls, it->second.psm, frame_no});
+          ++ai_enqueues_this_frame;
         }
       }
     }
