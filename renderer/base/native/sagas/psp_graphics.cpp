@@ -67,12 +67,12 @@ bool adapt(void* user, const char* key, unsigned tier, gecore::GeReplacement* ou
 bool psp_ai_encode(void*, const wgpu::CommandEncoder& enc,
                    const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
                    const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
-                   uint32_t border_u, uint32_t border_v, uint8_t mode) {
+                   uint32_t border_u, uint32_t border_v, uint8_t mode, int32_t alpha_kind_override) {
   aurora::gfx::scout_v21::UpscaleParams p{};
   p.width = w;
   p.height = h;
   p.format_id = format_id;
-  p.alpha_kind_override = -1;
+  p.alpha_kind_override = alpha_kind_override;
   p.border_u = border_u;
   p.border_v = border_v;
   return aurora::gfx::ai_upscale::encode_one_view(

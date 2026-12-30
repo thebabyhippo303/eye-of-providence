@@ -1904,8 +1904,16 @@ struct GsHw::Impl {
     static const TexRec none{}; const TexRec* trp = texrecs.find(t.id); const TexRec& tr = trp ? *trp : none;
     const bool indexed = psm_is_indexed(t.psm);
     const bool memo_upload = rows21 && tr.has_src && tr.src.kind == NGS_SRC_UPLOAD && !shuffle_now.on;
+    const Test ai_at = test_reg(c.ctx ? c.state->test_2 : c.state->test_1);
+    const bool ai_a0_passes = !ai_at.ate || ai_at.atst == 1u ||
+                              (ai_at.atst == 2u && 0u < ai_at.aref) || ai_at.atst == 3u ||
+                              (ai_at.atst == 4u && ai_at.aref == 0u) ||
+                              (ai_at.atst == 5u && ai_at.aref == 0u) ||
+                              (ai_at.atst == 7u && ai_at.aref != 0u);
+    const bool ai_opaque_draw = (t.tcc == 0u) || (!c.abe() && ai_a0_passes);
     const uint64_t memo_state = mix64(uint64_t(ta.ta0) | uint64_t(ta.ta1) << 8 | uint64_t(ta.aem) << 16 | uint64_t(c.draw->prim_type) << 24 | uint64_t(tex1_reg(c.ctx ? c.state->tex1_2 : c.state->tex1_1).mmag) << 32 |
-                                    uint64_t([&] { const Test mt = test_reg(c.ctx ? c.state->test_2 : c.state->test_1); return mt.ate && mt.atst != 1; }()) << 40,   // (HD MIPS: an alpha-tested draw's view differs)
+                                    uint64_t(ai_at.ate && ai_at.atst != 1) << 40 |   // (HD MIPS: an alpha-tested draw's view differs)
+                                    (ai.mode != 0u ? ((uint64_t(ai.mode) << 42) | (ai_opaque_draw ? (1ull << 44) : 0ull)) : 0ull),
                                     c.ctx ? c.state->clamp_2 : c.state->clamp_1);
     if (memo_upload) if (const auto* m = upload_selections.find(t.id); m && m->valid && m->state == memo_state) {
       *out = m->tex; upload_selection_hits++; return true;
@@ -2140,7 +2148,7 @@ struct GsHw::Impl {
       if (!hd_pack_active && !exact && ai.mode != 0u && ai.encode &&
           w >= 8u && h >= 8u && w <= ai.max_dim && h <= ai.max_dim &&
           uint64_t(w) * h <= ai.max_pixels && w * 4u <= max_dim && h * 4u <= max_dim) {
-        const uint64_t ak = mix64(k, uint64_t(ai.mode) ^ 0xA1B2C3D4u);
+        const uint64_t ak = mix64(k, (uint64_t(ai.mode) | (ai_opaque_draw ? (1ull << 8) : 0ull)) ^ 0xA1B2C3D4ull);
         auto ait = aicache.find(ak);
         if (ait == aicache.end()) {
           const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
@@ -2183,16 +2191,17 @@ struct GsHw::Impl {
             const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
             const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
             const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
+            const int32_t ak_ov = ai_opaque_draw ? 0 : -1;
             if (sub_rec) {
               auto fn = ai.encode;
               void* usr = ai.user;
               const uint8_t mode_v = ai.mode;
               wgpu::TextureView dst_v = ae.view;
-              sub_r.fn([fn, usr, src_tex, src_view, dst_v, ai_in, w, h, fmt_id, bu, bv, mode_v](SubCtx& ctx, SubPacket&) {
-                fn(usr, ctx.encoder(), src_view, dst_v, ai_in->data(), w, h, fmt_id, bu, bv, mode_v);
+              sub_r.fn([fn, usr, src_tex, src_view, dst_v, ai_in, w, h, fmt_id, bu, bv, mode_v, ak_ov](SubCtx& ctx, SubPacket&) {
+                fn(usr, ctx.encoder(), src_view, dst_v, ai_in->data(), w, h, fmt_id, bu, bv, mode_v, ak_ov);
               });
             } else {
-              ai.encode(ai.user, enc.e, src_view, ae.view, ai_in->data(), w, h, fmt_id, bu, bv, ai.mode);
+              ai.encode(ai.user, enc.e, src_view, ae.view, ai_in->data(), w, h, fmt_id, bu, bv, ai.mode, ak_ov);
             }
             ai_frame_dispatches++;
             ait = aicache.emplace(ak, std::move(ae)).first;

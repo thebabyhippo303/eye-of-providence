@@ -411,6 +411,7 @@ struct GeRenderer::Impl {
     std::shared_ptr<std::vector<uint8_t>> src_rgba;
     uint32_t w = 0, h = 0, format_id = 18, border_u = 0, border_v = 0;
     uint8_t mode = 0;
+    int32_t alpha_kind_override = -1;
   };
   struct AiSlotHist { uint64_t frame = 0, hash = 0; };
   std::unordered_map<uint64_t, TexEntry> ai_textures;
@@ -1095,7 +1096,7 @@ struct GeRenderer::Impl {
     return tex.psm <= 3 && tex.psm == psm && !tex.swizzle && (tex.bufw[0] == stride || tex.h[0] == 1);
   }
 
-  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false, bool stretched = false, uint32_t twrap = 0) {
+  TexBind prepare_texture(const NimbusGeFrameHeader* f, const NimbusGeTexture& t, const std::vector<Target*>& frame_targets, unsigned tid = UINT32_MAX, bool restored = false, bool stretched = false, uint32_t twrap = 0, bool ai_opaque_draw = false) {
     TexBind b; b.w = t.w[0]; b.h = t.h[0];
     const uint8_t* base = reinterpret_cast<const uint8_t*>(f);
     const uint32_t taddr = t.addr[0];
@@ -1109,7 +1110,7 @@ struct GeRenderer::Impl {
     if (memo_ok) {
       fk = mix64(0x7E3A1C9D5B2F4E61ull, t.addr[0]); fk = mix64(fk, t.version); fk = mix64(fk, t.psm | (uint64_t(t.swizzle) << 8) | (uint64_t(t.levels) << 16) | (uint64_t(t.clut_psm) << 24));
       fk = mix64(fk, uint64_t(t.w[0]) | (uint64_t(t.h[0]) << 16) | (uint64_t(t.bufw[0]) << 32)); fk = mix64(fk, uint64_t(t.clut_blob_off) | (uint64_t(t.clut_blob_bytes) << 40)); fk = mix64(fk, t.reserved0);
-      fk = mix64(fk, uint64_t(t.clut_shift) | (uint64_t(t.clut_mask) << 8) | (uint64_t(t.clut_start) << 16)); fk = mix64(fk, t.content_hash); fk = mix64(fk, opt.tier | (uint64_t(opt.ai.mode) << 32));
+      fk = mix64(fk, uint64_t(t.clut_shift) | (uint64_t(t.clut_mask) << 8) | (uint64_t(t.clut_start) << 16)); fk = mix64(fk, t.content_hash); fk = mix64(fk, opt.tier | (uint64_t(opt.ai.mode) << 32) | (ai_opaque_draw ? (1ull << 40) : 0ull));
       auto mi = tex_memo_map.find(fk); if (mi != tex_memo_map.end()) { const TexBind& m = mi->second; st.texture_memo_hits++; st.hd_draws[m.entry->cls][m.entry->replaced ? 1 : 0]++; return m; }
     }
     Target* rt = nullptr; unsigned ox = 0, oy = 0;
@@ -1306,7 +1307,7 @@ struct GeRenderer::Impl {
         it->second.w <= opt.ai.max_dim && it->second.h <= opt.ai.max_dim &&
         uint64_t(it->second.w) * it->second.h <= opt.ai.max_pixels &&
         it->second.w * 4u <= max_tex_dim && it->second.h * 4u <= max_tex_dim) {
-      const uint64_t ai_key = mix64(key, uint64_t(opt.ai.mode) ^ 0xA1E0B057u);
+      const uint64_t ai_key = mix64(key, (uint64_t(opt.ai.mode) | (ai_opaque_draw ? (1ull << 8) : 0ull)) ^ 0xA1E0B057ull);
       auto ai_it = ai_textures.find(ai_key);
       if (ai_it != ai_textures.end()) {
         ai_it->second.last_frame = frame_no;
@@ -1339,7 +1340,7 @@ struct GeRenderer::Impl {
           const uint32_t bu = (twrap & 1u) ? 0u : 1u;
           const uint32_t bv = ((twrap >> 8u) & 1u) ? 0u : 1u;
           ai_jobs.push_back(AiPendingJob{it->second.view, ae.view, it->second.ai_src_rgba,
-                                         it->second.w, it->second.h, psm_to_format_id(it->second.psm), bu, bv, opt.ai.mode});
+                                         it->second.w, it->second.h, psm_to_format_id(it->second.psm), bu, bv, opt.ai.mode, ai_opaque_draw ? 0 : -1});
           auto ins = ai_textures.emplace(ai_key, std::move(ae)).first;
           b.entry = &ins->second;
           evict_ai_textures();
@@ -1714,7 +1715,8 @@ struct GeRenderer::Impl {
         for (size_t i = v0; i < v1; i++) { const float q[4] = {verts[i].pos[0], verts[i].pos[1], verts[i].uv[0], verts[i].uv[1]}; for (int k = 0; k < 4; k++) { lo[k] = std::min(lo[k], q[k]); hi[k] = std::max(hi[k], q[k]); } }
         stretched = (hi[2] - lo[2]) * 1.5f <= hi[0] - lo[0] && (hi[3] - lo[3]) * 1.5f <= hi[1] - lo[1];
       }
-      tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id, false, stretched, ge_arg(s, OP_TWRAP)); st.textures++; }
+      const bool ai_opaque_draw = ((ge_arg(s, OP_TFUNC) & 0x100u) == 0u) || (((ge_arg(s, OP_ABE) & 1u) == 0u) && ((ge_arg(s, OP_ATE) & 1u) == 0u));
+      tb = prepare_texture(f, *ftex[d.texture_id], ftargets, d.texture_id, false, stretched, ge_arg(s, OP_TWRAP), ai_opaque_draw); st.textures++; }
     if (area_dump_field && f->field >= area_dump_field && f->field < area_dump_field + 4 && d.texture_id != NIMBUS_GE_NONE && d.texture_id < ftex.size() && ftex[d.texture_id]) { const NimbusGeTexture& tx = *ftex[d.texture_id];
       std::fprintf(stderr, "[areatex] draw#%llu tex %u psm %u swz %u %ux%u bufw %u addr %08x rt_id %u clut_psm %u path %s%s%s%s\n", (unsigned long long)st.draws, d.texture_id, unsigned(tx.psm), unsigned(tx.swizzle), unsigned(tx.w[0]), unsigned(tx.h[0]), unsigned(tx.bufw[0]), unsigned(tx.addr[0]), unsigned(tx.rt_id), unsigned(tx.clut_psm), tb.rtt ? "rtt " : "", tb.reinterpreted ? "reinterp " : "", tb.shadow ? "shadow " : "", (tb.entry && tb.entry->replaced) ? "hd" : ""); }
     if(text_action) {
@@ -2182,7 +2184,7 @@ struct GeRenderer::Impl {
       for (const auto& job : ai_jobs) {
         const uint8_t* rgba_ptr = (job.src_rgba && !job.src_rgba->empty()) ? job.src_rgba->data() : nullptr;
         opt.ai.encode(opt.ai.user, enc, job.src_view, job.dst_view, rgba_ptr,
-                      job.w, job.h, job.format_id, job.border_u, job.border_v, job.mode);
+                      job.w, job.h, job.format_id, job.border_u, job.border_v, job.mode, job.alpha_kind_override);
       }
     }
     ai_jobs.clear();

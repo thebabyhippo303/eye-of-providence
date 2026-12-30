@@ -39,7 +39,7 @@ struct GsAiUpscaler {
   bool (*encode)(void* user, const wgpu::CommandEncoder& enc,
                  const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
                  const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
-                 uint32_t border_u, uint32_t border_v, uint8_t mode) = nullptr;
+                 uint32_t border_u, uint32_t border_v, uint8_t mode, int32_t alpha_kind_override) = nullptr;
   void* user = nullptr;
 };
 
