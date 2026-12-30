@@ -238,6 +238,30 @@ int main(int argc, char** argv) {
     if (!ok) ++fails;
   }
 
+  // Verify paced chunked upscale_rgba8 (pace_yield_us=200) matches reference & mid-texture cancel aborts cleanly
+  if (!cases.empty()) {
+    const auto& c = cases.back();
+    aurora::gfx::worker_v2_rt::UpscaleParams p{};
+    p.width = c.W; p.height = c.H; p.format_id = c.fmt;
+    p.alpha_kind_override = int32_t(c.ak);
+    p.border_u = c.bu; p.border_v = c.bv;
+    p.is_gc_block = c.is_gc_block != 0u;
+    std::vector<uint8_t> out_unpaced, out_paced, out_canceled;
+    std::string uerr;
+    if (!up.upscale_rgba8(in, c.src_rgba, p, out_unpaced, &uerr, 0u) ||
+        !up.upscale_rgba8(in, c.src_rgba, p, out_paced, &uerr, 200u) ||
+        out_unpaced != out_paced) {
+      std::fprintf(stderr, "[FAIL] Worker V2 paced chunked upscale_rgba8 mismatch (%s)\n", uerr.c_str());
+      ++fails;
+    } else {
+      int cancel_polls = 0;
+      const bool ok_cancel = !up.upscale_rgba8(in, c.src_rgba, p, out_canceled, &uerr, 200u,
+                                               [&]() { return (++cancel_polls) >= 3; });
+      std::printf("[%s] Worker V2 paced chunked upscale_rgba8 (4-disp chunks) bit-exact vs 1-pass + cancel=%d\n",
+                  ok_cancel ? "PASS" : "FAIL", ok_cancel ? 1 : 0);
+      if (!ok_cancel) ++fails;
+    }
+  }
   std::printf("Summary (batched 1-CommandEncoder): %u/%u cases passed (%d failed)\n",
               ncases - uint32_t(fails), ncases, fails);
   return fails == 0 ? 0 : 1;

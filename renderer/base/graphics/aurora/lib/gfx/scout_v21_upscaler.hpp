@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <webgpu/webgpu_cpp.h>
@@ -46,9 +47,28 @@ public:
                        const wgpu::TextureView& src_ba, const wgpu::TextureView& dst_rg_4x,
                        const wgpu::TextureView& dst_ba_4x, const UpscaleParams& params);
 
+  // Async-friendly full RGBA8 -> 4x RGBA8 upscale with optional chunked GPU pacing and mid-texture cancellation.
+  bool upscale_rgba8(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
+                     std::vector<uint8_t>& out_rgba_4x, std::string* err = nullptr,
+                     uint32_t pace_yield_us = 0, const std::function<bool()>& should_cancel = {});
+
+  // Joint GameCube Dual-IA8 async upscale with the same chunked pacing and mid-texture cancellation.
+  bool upscale_dual_ia8_rgba8(const wgpu::Instance& instance, const uint8_t* src_rg_rgba, const uint8_t* src_ba_rgba,
+                              const UpscaleParams& params, std::vector<uint8_t>& out_rg_4x,
+                              std::vector<uint8_t>& out_ba_4x, std::string* err = nullptr,
+                              uint32_t pace_yield_us = 0, const std::function<bool()>& should_cancel = {});
+
 private:
   bool ensure_scratch(uint32_t w, uint32_t h);
   bool create_pipelines(std::string* err);
+  bool encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::Instance* pace_instance,
+                   const wgpu::Texture* copy_dst_tex, const wgpu::Buffer* copy_rb, uint32_t copy_bpr,
+                   const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                   const UpscaleParams& params, uint32_t pace_yield_us,
+                   const std::function<bool()>& should_cancel);
+  bool upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
+                           std::vector<uint8_t>& out_rgba_4x, std::string* err,
+                           uint32_t pace_yield_us, const std::function<bool()>& should_cancel);
   void rebuild_static_bind_groups();
 
   struct Offsets {

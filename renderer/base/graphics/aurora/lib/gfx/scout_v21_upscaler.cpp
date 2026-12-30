@@ -5,6 +5,8 @@
 
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -764,7 +766,17 @@ bool Upscaler::ensure_scratch(uint32_t w, uint32_t h) {
 
 bool Upscaler::encode(const wgpu::CommandEncoder& enc, const wgpu::TextureView& src_view,
                       const wgpu::TextureView& dst_view_4x, const UpscaleParams& p) {
-  if (!ready_ || !enc || !src_view || !dst_view_4x || p.width == 0u || p.height == 0u) return false;
+  if (!enc) return false;
+  return encode_impl(&enc, nullptr, nullptr, nullptr, 0u, src_view, dst_view_4x, p, 0u, {});
+}
+
+bool Upscaler::encode_impl(const wgpu::CommandEncoder* single_enc, const wgpu::Instance* pace_instance,
+                           const wgpu::Texture* copy_dst_tex, const wgpu::Buffer* copy_rb, uint32_t copy_bpr,
+                           const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
+                           const UpscaleParams& p, uint32_t pace_yield_us,
+                           const std::function<bool()>& should_cancel) {
+  if (!ready_ || !src_view || !dst_view_4x || p.width == 0u || p.height == 0u) return false;
+  if (!single_enc && !pace_instance) return false;
   if (!ensure_scratch(p.width, p.height)) return false;
 
   const uint32_t W = p.width, H = p.height;
@@ -843,14 +855,83 @@ bool Upscaler::encode(const wgpu::CommandEncoder& enc, const wgpu::TextureView& 
     bg_head = device_.CreateBindGroup(&d);
   }
 
-  // SINGLE COMPUTE PASS FUSION: all ~35 dispatches inside ONE ComputePassEncoder!
-  const wgpu::ComputePassDescriptor cpd{.label = "scout21-single-pass"};
-  auto pass = enc.BeginComputePass(&cpd);
+  struct DispatchCmd {
+    wgpu::ComputePipeline pipe;
+    wgpu::BindGroup bg;
+    uint32_t uoff, gx, gy, gz;
+  };
+  std::vector<DispatchCmd> cmds;
+  cmds.reserve(48);
   auto dispatch = [&](const wgpu::ComputePipeline& pipe, const wgpu::BindGroup& bg, uint32_t uoff,
                       uint32_t gx, uint32_t gy, uint32_t gz) {
-    pass.SetPipeline(pipe);
-    pass.SetBindGroup(0, bg, 1, &uoff);
-    pass.DispatchWorkgroups(gx, gy, gz);
+    cmds.push_back(DispatchCmd{pipe, bg, uoff, gx, gy, gz});
+  };
+  auto flush_cmds = [&]() -> bool {
+    queue_.WriteBuffer(uniform_buf_, slot_base, ustage.data(), size_t(u_idx) * kUniformSlotStride);
+    if (single_enc) {
+      const wgpu::ComputePassDescriptor cpd{.label = "scout21-single-pass"};
+      auto pass = single_enc->BeginComputePass(&cpd);
+      for (const auto& c : cmds) {
+        pass.SetPipeline(c.pipe);
+        pass.SetBindGroup(0, c.bg, 1, &c.uoff);
+        pass.DispatchWorkgroups(c.gx, c.gy, c.gz);
+      }
+      pass.End();
+      return true;
+    }
+    auto emit_copy = [&](wgpu::CommandEncoder& enc) {
+      if (copy_dst_tex && copy_rb && *copy_dst_tex && *copy_rb) {
+        wgpu::TexelCopyTextureInfo ct_src{};
+        ct_src.texture = *copy_dst_tex;
+        wgpu::TexelCopyBufferInfo ct_dst{};
+        ct_dst.buffer = *copy_rb;
+        ct_dst.layout.bytesPerRow = copy_bpr;
+        ct_dst.layout.rowsPerImage = H * 4u;
+        wgpu::Extent3D oext{W * 4u, H * 4u, 1};
+        enc.CopyTextureToBuffer(&ct_src, &ct_dst, &oext);
+      }
+    };
+    if (pace_yield_us == 0u) {
+      if (should_cancel && should_cancel()) return false;
+      auto enc = device_.CreateCommandEncoder();
+      auto pass = enc.BeginComputePass();
+      for (const auto& c : cmds) {
+        pass.SetPipeline(c.pipe);
+        pass.SetBindGroup(0, c.bg, 1, &c.uoff);
+        pass.DispatchWorkgroups(c.gx, c.gy, c.gz);
+      }
+      pass.End();
+      emit_copy(enc);
+      auto cb = enc.Finish();
+      queue_.Submit(1, &cb);
+      return true;
+    }
+    constexpr size_t kChunk = 6u;
+    for (size_t i = 0; i < cmds.size(); i += kChunk) {
+      if (should_cancel && should_cancel()) return false;
+      const size_t end = std::min(cmds.size(), i + kChunk);
+      auto enc = device_.CreateCommandEncoder();
+      auto pass = enc.BeginComputePass();
+      for (size_t j = i; j < end; ++j) {
+        const auto& c = cmds[j];
+        pass.SetPipeline(c.pipe);
+        pass.SetBindGroup(0, c.bg, 1, &c.uoff);
+        pass.DispatchWorkgroups(c.gx, c.gy, c.gz);
+      }
+      pass.End();
+      if (end == cmds.size()) emit_copy(enc);
+      auto cb = enc.Finish();
+      queue_.Submit(1, &cb);
+      if (end < cmds.size()) {
+        pace_instance->WaitAny(
+            queue_.OnSubmittedWorkDone(wgpu::CallbackMode::WaitAnyOnly,
+                                       [](wgpu::QueueWorkDoneStatus, wgpu::StringView) {}),
+            UINT64_MAX);
+        if (should_cancel && should_cancel()) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(pace_yield_us));
+      }
+    }
+    return true;
   };
 
 #ifdef SCOUT_V21_STANDALONE
@@ -858,8 +939,7 @@ bool Upscaler::encode(const wgpu::CommandEncoder& enc, const wgpu::TextureView& 
   if (const char* pc = std::getenv("EOP_SCOUT_PROFILE_CUT"); pc && *pc) prof_cut = std::atoi(pc);
   auto prof_stop = [&](int stage) -> bool {
     if (stage < prof_cut) return false;
-    pass.End();
-    queue_.WriteBuffer(uniform_buf_, slot_base, ustage.data(), size_t(u_idx) * kUniformSlotStride);
+    flush_cmds();
     return true;
   };
 #else
@@ -1012,9 +1092,7 @@ bool Upscaler::encode(const wgpu::CommandEncoder& enc, const wgpu::TextureView& 
     }
   }
 
-  pass.End();
-  queue_.WriteBuffer(uniform_buf_, slot_base, ustage.data(), size_t(u_idx) * kUniformSlotStride);
-  return true;
+  return flush_cmds();
 }
 
 bool Upscaler::encode_dual_ia8(const wgpu::CommandEncoder& enc, const wgpu::TextureView& src_rg,
@@ -1067,6 +1145,145 @@ bool Upscaler::encode_dual_ia8(const wgpu::CommandEncoder& enc, const wgpu::Text
     pass.SetBindGroup(0, device_.CreateBindGroup(&d));
     pass.DispatchWorkgroups(div_up(W * 4u, 8), div_up(H * 4u, 8), 1);
     pass.End();
+  }
+  return true;
+}
+
+
+bool Upscaler::upscale_single_tile(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
+                                   std::vector<uint8_t>& out_rgba_4x, std::string* err,
+                                   uint32_t pace_yield_us, const std::function<bool()>& should_cancel) {
+  if (should_cancel && should_cancel()) return false;
+  const uint32_t W = params.width, H = params.height;
+  const uint32_t ow = W * 4u, oh = H * 4u;
+
+  wgpu::TextureDescriptor st_d{};
+  st_d.size = {W, H, 1};
+  st_d.format = wgpu::TextureFormat::RGBA8Unorm;
+  st_d.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+  auto src_tex = device_.CreateTexture(&st_d);
+
+  wgpu::TexelCopyTextureInfo dst_copy{};
+  dst_copy.texture = src_tex;
+  wgpu::TexelCopyBufferLayout layout{};
+  layout.bytesPerRow = W * 4u;
+  layout.rowsPerImage = H;
+  wgpu::Extent3D ext{W, H, 1};
+  queue_.WriteTexture(&dst_copy, src_rgba, size_t(W) * H * 4u, &layout, &ext);
+
+  wgpu::TextureDescriptor dt_d{};
+  dt_d.size = {ow, oh, 1};
+  dt_d.format = wgpu::TextureFormat::RGBA8Unorm;
+  dt_d.usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopySrc;
+  auto dst_tex = device_.CreateTexture(&dt_d);
+
+  const uint32_t bpr = ((ow * 4u) + 255u) & ~255u;
+  const uint64_t rb_sz = uint64_t(bpr) * oh;
+  auto rb = make_buf(device_, rb_sz, wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead, "scout21-readback");
+
+  if (!encode_impl(nullptr, &instance, &dst_tex, &rb, bpr, src_tex.CreateView(), dst_tex.CreateView(),
+                   params, pace_yield_us, should_cancel)) {
+    if (err && !(should_cancel && should_cancel())) *err = "Scout V2.1 encode failed";
+    return false;
+  }
+
+  wgpu::MapAsyncStatus st = wgpu::MapAsyncStatus::Error;
+  instance.WaitAny(rb.MapAsync(wgpu::MapMode::Read, 0, rb_sz, wgpu::CallbackMode::WaitAnyOnly,
+                               [&](wgpu::MapAsyncStatus s, wgpu::StringView) { st = s; }),
+                   UINT64_MAX);
+  if (st != wgpu::MapAsyncStatus::Success) {
+    if (err) *err = "Scout V2.1 readback map failed";
+    return false;
+  }
+  if (should_cancel && should_cancel()) {
+    rb.Unmap();
+    return false;
+  }
+  const auto* mapped = static_cast<const uint8_t*>(rb.GetConstMappedRange(0, rb_sz));
+  out_rgba_4x.resize(size_t(ow) * oh * 4u);
+  for (uint32_t y = 0; y < oh; ++y) {
+    std::memcpy(out_rgba_4x.data() + size_t(y) * ow * 4u, mapped + size_t(y) * bpr, size_t(ow) * 4u);
+  }
+  rb.Unmap();
+  return true;
+}
+
+bool Upscaler::upscale_rgba8(const wgpu::Instance& instance, const uint8_t* src_rgba, const UpscaleParams& params,
+                             std::vector<uint8_t>& out_rgba_4x, std::string* err,
+                             uint32_t pace_yield_us, const std::function<bool()>& should_cancel) {
+  if (!ready_ || !instance || !src_rgba || params.width == 0u || params.height == 0u) {
+    if (err) *err = "Scout V2.1 upscaler not ready or empty input";
+    return false;
+  }
+  const uint32_t W = params.width, H = params.height;
+  const uint32_t kTileCore = 512u;
+  constexpr uint32_t kTilePad = 16u;
+  if (W <= kTileCore && H <= kTileCore) {
+    return upscale_single_tile(instance, src_rgba, params, out_rgba_4x, err, pace_yield_us, should_cancel);
+  }
+
+  const uint32_t ow = W * 4u, oh = H * 4u;
+  out_rgba_4x.assign(size_t(ow) * oh * 4u, 0u);
+  std::vector<uint8_t> tile_in, tile_out;
+  for (uint32_t ty = 0; ty < H; ty += kTileCore) {
+    const uint32_t core_h = std::min(kTileCore, H - ty);
+    const uint32_t y0 = (ty >= kTilePad) ? (ty - kTilePad) : 0u;
+    const uint32_t y1 = std::min(H, ty + core_h + kTilePad);
+    const uint32_t th = y1 - y0;
+    for (uint32_t tx = 0; tx < W; tx += kTileCore) {
+      if (should_cancel && should_cancel()) return false;
+      const uint32_t core_w = std::min(kTileCore, W - tx);
+      const uint32_t x0 = (tx >= kTilePad) ? (tx - kTilePad) : 0u;
+      const uint32_t x1 = std::min(W, tx + core_w + kTilePad);
+      const uint32_t tw = x1 - x0;
+      tile_in.resize(size_t(tw) * th * 4u);
+      for (uint32_t y = 0; y < th; ++y) {
+        std::memcpy(tile_in.data() + size_t(y) * tw * 4u,
+                    src_rgba + (size_t(y0 + y) * W + x0) * 4u, size_t(tw) * 4u);
+      }
+      UpscaleParams tp = params;
+      tp.width = tw; tp.height = th;
+      if (!upscale_single_tile(instance, tile_in.data(), tp, tile_out, err, pace_yield_us, should_cancel)) return false;
+      const uint32_t crop_x = (tx - x0) * 4u;
+      const uint32_t crop_y = (ty - y0) * 4u;
+      const uint32_t copy_w = core_w * 4u;
+      const uint32_t copy_h = core_h * 4u;
+      for (uint32_t y = 0; y < copy_h; ++y) {
+        std::memcpy(out_rgba_4x.data() + (size_t(ty * 4u + y) * ow + tx * 4u) * 4u,
+                    tile_out.data() + (size_t(crop_y + y) * (tw * 4u) + crop_x) * 4u,
+                    size_t(copy_w) * 4u);
+      }
+    }
+  }
+  return true;
+}
+
+bool Upscaler::upscale_dual_ia8_rgba8(const wgpu::Instance& instance, const uint8_t* src_rg_rgba,
+                                      const uint8_t* src_ba_rgba, const UpscaleParams& params,
+                                      std::vector<uint8_t>& out_rg_4x, std::vector<uint8_t>& out_ba_4x,
+                                      std::string* err, uint32_t pace_yield_us,
+                                      const std::function<bool()>& should_cancel) {
+  if (!src_rg_rgba || !src_ba_rgba || params.width == 0u || params.height == 0u) return false;
+  const size_t n1 = size_t(params.width) * params.height;
+  std::vector<uint8_t> joint_1x(n1 * 4u);
+  for (size_t i = 0; i < n1; ++i) {
+    joint_1x[i * 4u + 0u] = src_rg_rgba[i * 4u + 3u];
+    joint_1x[i * 4u + 1u] = src_rg_rgba[i * 4u + 0u];
+    joint_1x[i * 4u + 2u] = src_ba_rgba[i * 4u + 3u];
+    joint_1x[i * 4u + 3u] = src_ba_rgba[i * 4u + 0u];
+  }
+  std::vector<uint8_t> joint_4x;
+  if (!upscale_rgba8(instance, joint_1x.data(), params, joint_4x, err, pace_yield_us, should_cancel)) return false;
+  const size_t n4 = size_t(params.width) * 4u * params.height * 4u;
+  out_rg_4x.resize(n4 * 4u);
+  out_ba_4x.resize(n4 * 4u);
+  for (size_t i = 0; i < n4; ++i) {
+    const uint8_t r = joint_4x[i * 4u + 0u];
+    const uint8_t g = joint_4x[i * 4u + 1u];
+    const uint8_t b = joint_4x[i * 4u + 2u];
+    const uint8_t a = joint_4x[i * 4u + 3u];
+    out_rg_4x[i * 4u + 0u] = g; out_rg_4x[i * 4u + 1u] = g; out_rg_4x[i * 4u + 2u] = g; out_rg_4x[i * 4u + 3u] = r;
+    out_ba_4x[i * 4u + 0u] = a; out_ba_4x[i * 4u + 1u] = a; out_ba_4x[i * 4u + 2u] = a; out_ba_4x[i * 4u + 3u] = b;
   }
   return true;
 }

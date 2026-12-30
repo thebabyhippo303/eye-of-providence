@@ -218,6 +218,32 @@ int main(int argc, char** argv) {
     if (!ok) ++fails;
   }
 
+  // Verify Scout V2.1 paced chunked upscale_rgba8 (6-disp chunks) matches 1-pass & cancel works
+  {
+    std::vector<uint8_t> synth(64u * 64u * 4u, 255u);
+    for (uint32_t i = 0; i < 64u * 64u; ++i) {
+      synth[i * 4u + 0u] = uint8_t((i * 7u) & 255u);
+      synth[i * 4u + 1u] = uint8_t((i * 13u) & 255u);
+      synth[i * 4u + 2u] = uint8_t((i * 29u) & 255u);
+    }
+    aurora::gfx::scout_v21::UpscaleParams sp{};
+    sp.width = 64u; sp.height = 64u; sp.format_id = 1u;
+    std::vector<uint8_t> out_unpaced, out_paced, out_canceled;
+    std::string uerr;
+    if (!up.upscale_rgba8(in, synth.data(), sp, out_unpaced, &uerr, 0u) ||
+        !up.upscale_rgba8(in, synth.data(), sp, out_paced, &uerr, 200u) ||
+        out_unpaced != out_paced) {
+      std::fprintf(stderr, "[FAIL] Scout V2.1 paced chunked upscale_rgba8 mismatch (%s)\n", uerr.c_str());
+      ++fails;
+    } else {
+      int cancel_polls = 0;
+      const bool ok_cancel = !up.upscale_rgba8(in, synth.data(), sp, out_canceled, &uerr, 200u,
+                                               [&]() { return (++cancel_polls) >= 3; });
+      std::printf("[%s] Scout V2.1 paced chunked upscale_rgba8 (6-disp chunks) bit-exact vs 1-pass + cancel=%d\n",
+                  ok_cancel ? "PASS" : "FAIL", ok_cancel ? 1 : 0);
+      if (!ok_cancel) ++fails;
+    }
+  }
   std::printf("Summary: %u/%u cases passed (%d failed)\n", ncases - uint32_t(fails), ncases, fails);
   return fails == 0 ? 0 : 1;
 }
