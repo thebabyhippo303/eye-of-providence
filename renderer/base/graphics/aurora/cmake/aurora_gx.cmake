@@ -1,6 +1,6 @@
 # Optional build-time embedded APIS AI upscaler weights (kept out of git; external .bin files still work at runtime).
-set(EOP_SCOUT_WEIGHTS_BIN "" CACHE FILEPATH "Optional path to scout_v21_final.bin to embed in aurora_gx")
-set(EOP_WORKER_WEIGHTS_BIN "" CACHE FILEPATH "Optional path to worker_v2_final.bin to embed in aurora_gx")
+set(EOP_SCOUT_WEIGHTS_BIN "$ENV{EOP_SCOUT_WEIGHTS_BIN}" CACHE FILEPATH "Optional path to scout_v21_final.bin to embed in aurora_gx")
+set(EOP_WORKER_WEIGHTS_BIN "$ENV{EOP_WORKER_WEIGHTS_BIN}" CACHE FILEPATH "Optional path to worker_v2_final.bin to embed in aurora_gx")
 set(EOP_AI_WEIGHTS_EMBED_CPP "${CMAKE_BINARY_DIR}/generated/eop_ai_weights_embed.cpp")
 if(EOP_SCOUT_WEIGHTS_BIN OR EOP_WORKER_WEIGHTS_BIN)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
