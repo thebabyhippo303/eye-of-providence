@@ -1,3 +1,48 @@
+# Optional build-time embedded APIS AI upscaler weights (kept out of git; external .bin files still work at runtime).
+set(EOP_SCOUT_WEIGHTS_BIN "" CACHE FILEPATH "Optional path to scout_v21_final.bin to embed in aurora_gx")
+set(EOP_WORKER_WEIGHTS_BIN "" CACHE FILEPATH "Optional path to worker_v2_final.bin to embed in aurora_gx")
+set(EOP_AI_WEIGHTS_EMBED_CPP "${CMAKE_BINARY_DIR}/generated/eop_ai_weights_embed.cpp")
+if(EOP_SCOUT_WEIGHTS_BIN OR EOP_WORKER_WEIGHTS_BIN)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(_eop_embed_deps "${CMAKE_CURRENT_LIST_DIR}/embed_ai_weights.py")
+    if(EOP_SCOUT_WEIGHTS_BIN AND EXISTS "${EOP_SCOUT_WEIGHTS_BIN}")
+        list(APPEND _eop_embed_deps "${EOP_SCOUT_WEIGHTS_BIN}")
+    endif()
+    if(EOP_WORKER_WEIGHTS_BIN AND EXISTS "${EOP_WORKER_WEIGHTS_BIN}")
+        list(APPEND _eop_embed_deps "${EOP_WORKER_WEIGHTS_BIN}")
+    endif()
+    add_custom_command(
+        OUTPUT "${EOP_AI_WEIGHTS_EMBED_CPP}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/embed_ai_weights.py"
+                --scout "${EOP_SCOUT_WEIGHTS_BIN}"
+                --worker "${EOP_WORKER_WEIGHTS_BIN}"
+                --out "${EOP_AI_WEIGHTS_EMBED_CPP}"
+        DEPENDS ${_eop_embed_deps}
+        COMMENT "Generating embedded APIS AI upscaler weights source"
+        VERBATIM
+    )
+else()
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
+    file(WRITE "${EOP_AI_WEIGHTS_EMBED_CPP}"
+        "// Stub embedded AI weights (no EOP_SCOUT_WEIGHTS_BIN / EOP_WORKER_WEIGHTS_BIN provided)
+"
+        "#include <cstddef>
+#include <cstdint>
+"
+        "namespace aurora::gfx::ai_upscale {
+"
+        "const uint8_t* embedded_scout_weights_data() { return nullptr; }
+"
+        "size_t embedded_scout_weights_size() { return 0; }
+"
+        "const uint8_t* embedded_worker_weights_data() { return nullptr; }
+"
+        "size_t embedded_worker_weights_size() { return 0; }
+"
+        "}  // namespace aurora::gfx::ai_upscale
+")
+endif()
+
 add_library(aurora_gx STATIC
         lib/gfx/clear.cpp
         lib/gfx/common.cpp
@@ -13,6 +58,10 @@ add_library(aurora_gx STATIC
         lib/gfx/tex_copy_conv.cpp
         lib/gfx/gpu_decode.cpp
         lib/gfx/tex_gpu_decode.cpp
+        lib/gfx/ai_upscale.cpp
+        lib/gfx/scout_v21_upscaler.cpp
+        lib/gfx/worker_v2_rt.cpp
+        ${EOP_AI_WEIGHTS_EMBED_CPP}
         lib/gfx/tex_palette_conv.cpp
         lib/gfx/texture.cpp
         lib/gfx/texture_format.cpp
@@ -42,3 +91,7 @@ if (TARGET Nimbus::gxcore)
     target_link_libraries(aurora_gx PRIVATE Nimbus::gxcore Nimbus::core)
     target_compile_definitions(aurora_gx PRIVATE AURORA_ENABLE_GXCORE=1)
 endif ()
+
+if(UNIX AND NOT ANDROID AND NOT APPLE)
+    target_link_libraries(aurora_gx PRIVATE ${CMAKE_DL_LIBS})
+endif()

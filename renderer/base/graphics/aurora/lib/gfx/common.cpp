@@ -30,6 +30,7 @@
 #include "render_worker.hpp"
 #include "tex_copy_conv.hpp"
 #include "tex_gpu_decode.hpp"
+#include "ai_upscale.hpp"
 #include "tex_palette_conv.hpp"
 #include "texture.hpp"
 #include "texture_replacement.hpp"
@@ -250,7 +251,8 @@ struct RenderPass {
   std::vector<gpu_decode::Dispatch> gpuDecodes;  // their one dispatch, built at seal (run before the pass)
   std::vector<GpuIndexEntry> indexEntries;            // GPU index generation of this pass's plans (add_gpu_index)
   std::vector<gpu_decode::Dispatch> gpuIndexDecodes;  // their one dispatch, built at seal (after the vertex decodes)
-  std::vector<tex_gpu_decode::Job> texDecodes;  // texture decodes recorded in this pass (run before it, even if skipped)
+  std::vector<tex_gpu_decode::Job> texDecodes;
+  std::vector<ai_upscale::Job> aiUpscales;  // texture decodes recorded in this pass (run before it, even if skipped)
   tex_gpu_decode::Batch texBatch;                // their one dispatch, built at seal
   bool orderedPixels = false; // a primitive needs to sample the color left by earlier primitives
   bool hasPost = false;  // lighting FX post pass after this pass (split_efb_pass)
@@ -386,6 +388,7 @@ struct FramePacket {
   std::vector<GpuIndexEntry> frameIndexEntries;
   std::vector<gpu_decode::Dispatch> frameIndexDecodes;
   std::vector<tex_gpu_decode::Job> frameTexDecodes;
+  std::vector<ai_upscale::Job> frameAiUpscales;
   tex_gpu_decode::Batch frameTexBatch;
   AuroraStats stats{};
 };
@@ -1572,6 +1575,7 @@ void shutdown() {
   gxcore::release_device_resources();
   gpu_decode::release_device_resources();
   tex_gpu_decode::release_device_resources();
+  ai_upscale::release_shared_upscalers();
   depth_peek::shutdown();
   tex_copy_conv::shutdown();
   tex_palette_conv::shutdown();
@@ -2075,6 +2079,10 @@ static void upload_frame_channels(FramePacket& frame) {
     }
     copies = true;
   }
+  if (!frame.frameAiUpscales.empty()) {
+    ai_upscale::encode_jobs(encoder, frame.frameAiUpscales);
+    copies = true;
+  }
   if (copies || webgpu::gpu_prof::mode() != 0) {
     static constexpr wgpu::CommandBufferDescriptor CommandBufferDescriptor{.label = "Frame upload"};
     const auto buffer = encoder.Finish(&CommandBufferDescriptor);
@@ -2173,6 +2181,7 @@ static void render(wgpu::CommandEncoder& cmd, FramePacket& frame, RenderPass& pa
     tex_palette_conv::run(cmd, conv);
   }
   tex_gpu_decode::encode(cmd, passInfo.texBatch, passInfo.texDecodes);  // cached textures: needed by later passes too
+  if (!passInfo.aiUpscales.empty()) ai_upscale::encode_jobs(cmd, passInfo.aiUpscales);
   if (!passInfo.observable && !passInfo.resolveTarget && !passInfo.offscreen) {
     // Skip intermediate EFB render passes without observable output.
     if (passInfo.stylePictureEnd) g_styleHistory.resetStyle();
@@ -2762,6 +2771,16 @@ bool reserve_tex_decode_scratch(uint32_t bytes, uint32_t* offset) {
 void add_tex_decode(const tex_gpu_decode::Job& job) {
   if (upload_once()) current_frame_packet().frameTexDecodes.push_back(job);
   else current_render_passes()[g_currentRenderPass].texDecodes.push_back(job);
+}
+
+void add_ai_upscale(const ai_upscale::Job& job) {
+  if (g_recordingFrame == nullptr) return;
+  if (upload_once()) current_frame_packet().frameAiUpscales.push_back(job);
+  else if (g_currentRenderPass != UINT32_MAX) current_render_passes()[g_currentRenderPass].aiUpscales.push_back(job);
+}
+
+uint64_t current_frame_id() {
+  return g_recordingFrame != nullptr ? g_recordingFrame->frameId : 0u;
 }
 
 Range push_indices(const uint8_t* data, size_t length, size_t alignment) {

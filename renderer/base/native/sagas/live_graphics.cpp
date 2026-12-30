@@ -76,6 +76,7 @@ static void nimbus_pin_thread_from_env(const char* var) {
 #include "gfx/depth_peek.hpp"
 #include "gfx/gpu_decode.hpp"
 #include "gfx/gxcore_draw.hpp"
+#include "gfx/ai_upscale.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "gfx/png_io.hpp"
 #include "gfx/plane_capture.hpp"
@@ -623,6 +624,21 @@ ar::ConsumedDraw matrix_scratch;  // texels: GX thread; decode_texels: decode th
   if(action=="fullscreen"){const int f=!menu.settings.get("fullscreen",0);menu.settings.set("fullscreen",f);aurora::window::set_fullscreen(f!=0);return true;}
   if(action=="overlay"){hud.toggle(hud_enabled);return true;}
   if(action=="classic"){menu.toggle_classic();return true;}
+  if(k.scancode==SDL_SCANCODE_F9&&!k.repeat){
+   namespace ai=aurora::gfx::ai_upscale;
+   if(menu.hd_pack_loaded_now()){ai::set_hd_pack_loaded(true);menu.show_toast("AI upscaling is locked off while an HD texture pack is loaded");return true;}
+   if(menu.sys()!=s::input::System::GC){menu.show_toast("Live AI upscaling is available on GameCube");return true;}
+   const ai::AiMode cur=ai::effective_mode();
+   ai::AiMode next=ai::AiMode::Off;
+   if(cur==ai::AiMode::Off)next=ai::available(ai::AiMode::Scout)?ai::AiMode::Scout:(ai::available(ai::AiMode::Worker)?ai::AiMode::Worker:ai::AiMode::Off);
+   else if(cur==ai::AiMode::Scout)next=ai::available(ai::AiMode::Worker)?ai::AiMode::Worker:ai::AiMode::Off;
+   else next=ai::AiMode::Off;
+   menu.look=s::SettingsMenu::Look::Settings;
+   menu.settings.set("ai_mode",int(next));
+   ai::set_mode(next);
+   aurora::gfx::gxcore::flush_texture_cache();
+   menu.show_toast(std::string("AI - ")+ai::mode_name(ai::effective_mode()));
+   return true;}
   if(action=="texture_pack"){menu.look=s::SettingsMenu::Look::Settings;const bool on=!aurora::gfx::gxcore::texture_pack_enabled();menu.settings.set("texture_pack",on?1:0);aurora::gfx::gxcore::set_texture_pack_enabled(on);menu.show_toast("Textures - "+menu.graphics_summary());return true;}
   if(action=="save_state"||action=="load_state"){   // 2.2 MENU B19 (2026-11-16): a request only where a host answers it, never in a multiplayer session (no stray flags)
    if(!menu.states_work()){menu.show_toast(menu.states_console()?"Save states are off while playing with others":"This game has no save states");return true;}

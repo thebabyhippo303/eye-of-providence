@@ -13,6 +13,7 @@
 #include "gpu_decode.hpp"
 #include "pipeline_cache.hpp"
 #include "tex_gpu_decode.hpp"
+#include "ai_upscale.hpp"
 #include "nimbus/gxcore/palette_slot.hpp"
 #include "nimbus/gxcore/gpu_decode.hpp"
 
@@ -205,6 +206,7 @@ struct TexturePack {
     std::string t;
     for (int x : tiers) t += (t.empty() ? "" : ", ") + std::to_string(x) + "x";
     Log.info("texture pack {}: {} textures{}{}", root, count, tiers.empty() ? "" : ", tiers ", t);
+    ai_upscale::set_hd_pack_loaded(!files.empty());
   }
   const std::filesystem::path* pick(const std::string& key, int want, int* got = nullptr) const {   // got: the tier of the returned file (0 = flat pack)
     const auto it = files.find(key);
@@ -360,7 +362,7 @@ static uint64_t orig_budget_mb() {
 uint64_t texture_cache_byte_limit() {
   if (!g_packBudgetLive) g_packBudgetLive = pack_budget_mb() << 20;
   const uint64_t pack_budget = g_packBudgetLive;
-  return (g_texturePackOn.load(std::memory_order_relaxed) && !g_texturePack.files.empty()) ? pack_budget : orig_budget_mb() << 20;
+  return ((g_texturePackOn.load(std::memory_order_relaxed) && !g_texturePack.files.empty()) || ai_upscale::is_active()) ? pack_budget : orig_budget_mb() << 20;
 }
 size_t texture_cache_entry_limit() {
   return 8192;
@@ -708,7 +710,47 @@ struct TextureStyle {
   float gain = 1.f;
   bool valid = false;
 };
-struct CachedTexture {TextureHandle handle;uint64_t bytes;uint64_t last_use;std::string pack;TextureStyle style;};
+struct CachedTexture {TextureHandle handle;uint64_t bytes;uint64_t last_use;std::string pack;TextureStyle style;uint8_t ai_state=0;};
+struct AiPending {
+  ai_upscale::AiMode mode = ai_upscale::AiMode::Off;
+  TextureKey key;
+  TextureHandle src;
+  TextureKey partner_key{};
+  TextureHandle partner_src;
+  bool is_dual_ia8 = false;
+  uint64_t hash_id = 0;
+  uint64_t partner_hash_id = 0;
+  scout_v21::UpscaleParams params;
+  worker_v2_rt::CondFeatures worker_cond;
+  uint64_t queued_frame = 0;
+};
+struct AiHashEntry {
+  TextureHandle hd;
+  TextureHandle partner_hd;
+  uint64_t last_use = 0;
+};
+// Persistent 4x upscaled texture cache keyed by (mode, content_hash ^ partner_hash, dims, borders) for instant mode switching.
+absl::flat_hash_map<uint64_t, AiHashEntry> g_aiHashCache;
+uint64_t g_aiHashClock = 0;
+uint64_t ai_cache_key(ai_upscale::AiMode mode, uint64_t h0, uint64_t h1, uint32_t w, uint32_t h, uint32_t bu, uint32_t bv, int32_t ak_ov = -1) {
+  uint64_t k = h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (uint64_t(mode) << 56);
+  k ^= (uint64_t(w) << 32) | (uint64_t(h) << 16) | (uint64_t(uint32_t(ak_ov + 2)) << 8) | (uint64_t(bu) << 4) | uint64_t(bv);
+  k ^= k >> 33; k *= 0xff51afd7ed558ccdull; k ^= k >> 33;
+  return k;
+}
+std::deque<AiPending> g_aiPending;
+uint64_t g_aiLastDrainFrame = 0;
+uint32_t gx_to_ai_format_id(uint32_t gx_fmt) {
+  switch (gx_fmt) {
+    case 0x06u: return 0u;  // RGBA8 -> rgba8_direct
+    case 0x0Eu: return 1u;  // CMPR -> gc_cmpr
+    case 0x05u: return 2u;  // RGB5A3 -> gc_rgb5a3
+    case 0x04u: return 3u;  // RGB565 -> gc_rgb565
+    case 0x08u: return 4u;  // CI4 -> gc_ci4
+    case 0x09u: return 5u;  // CI8 -> gc_ci8
+    default:    return 0u;  // I4/I8/IA4/IA8 -> rgba8_direct
+  }
+}
 absl::flat_hash_map<TextureKey, CachedTexture> g_textureCache;
 // Per-slot bound (t820 patch_texslots.py): a slot that changes contents every frame (FMV frames, per-frame
 // buffers) keeps at most kTexSlotKeep contents in the cache instead of filling the pack-sized budget with dead
@@ -722,6 +764,7 @@ struct TextureSlotKey {
   }
 };
 absl::flat_hash_map<TextureSlotKey, std::deque<TextureKey>> g_textureSlots;
+absl::flat_hash_map<TextureSlotKey, uint64_t> g_aiSlotFrame;
 // Budget: originals are small (64 MB is plenty); an upscaled pack needs far more (a 4x 512x512 texture is 16 MB),
 // otherwise HD textures evict each other every frame and re-load endlessly. GC_TEX_BUDGET_MB overrides the pack budget.
 uint64_t texture_cache_byte_limit();
@@ -1313,12 +1356,18 @@ void drop_cached_textures() {
   g_efbCopyPool = {};
   g_xfbRamTextures = {};
   g_xfbCopyRamHash = {};
+  g_aiPending.clear(); g_aiSlotFrame.clear(); g_aiHashCache.clear(); g_aiLastDrainFrame = 0;
   g_textureCacheClock = 0;
   g_textureCacheStats.resident_bytes = g_textureCacheStats.entries = 0;
 }
 const TextureCacheTally& texture_cache_tally() { return g_textureCacheStats; }
 void set_texture_pack_enabled(bool on) { if (g_texturePackOn.exchange(on) != on) g_texturePackFlush.store(true); }
+void flush_texture_cache() { g_texturePackFlush.store(true); }
 bool texture_pack_enabled() { return g_texturePackOn.load(); }
+bool has_texture_pack() {
+  if (!g_texturePack.scanned) g_texturePack.scan();
+  return !g_texturePack.files.empty();
+}
 void set_texture_pack_tier(int tier) {
   tier = std::clamp(tier, 1, 16);
   if (g_texturePackTier.exchange(tier) != tier) {
@@ -1407,6 +1456,7 @@ void set_texture_pack_root(const std::string& dir) {
   g_texturePackRootOverride = dir;
   g_texturePack = TexturePack{};  // rescan on next use
   g_packPreloaded.clear();
+  ai_upscale::set_hd_pack_loaded(false);
 }
 TexturePackInfo texture_pack_info() {
   if (!g_texturePack.scanned) g_texturePack.scan();
@@ -4304,7 +4354,93 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   // One texmap -> GPU texture: an EFB copy registered at its address, else the decoded-texture cache (identity and
   // content hash), decoding and uploading on a miss. Serves the single-texmap path and every texmap of a multi-texmap
   // draw (e.g. THP Y / U / V planes on texmaps 0 / 1 / 2).
-  const auto texture_for = [&](const core::PlanTexture& map) -> TextureHandle {
+  const auto drain_ai_pending = [&]() {
+    const ai_upscale::AiMode cur_ai = ai_upscale::effective_mode();
+    if (cur_ai == ai_upscale::AiMode::Off || !g_texturePack.files.empty()) {
+      if (!g_aiPending.empty()) g_aiPending.clear();
+      return;
+    }
+    const uint64_t cur_frame = current_frame_id();
+    if (cur_frame == 0u || cur_frame == g_aiLastDrainFrame || g_aiPending.empty()) return;
+    g_aiLastDrainFrame = cur_frame;
+    const uint32_t budget = ai_upscale::frame_budget(cur_ai);
+    const uint32_t max_jobs = budget == 0u ? 16u : budget;
+    const uint64_t heavy_thresh = (cur_ai == ai_upscale::AiMode::Worker) ? 16384ull : 65536ull;
+    const char* lbl_base = (cur_ai == ai_upscale::AiMode::Worker) ? "Worker V2 4x" : "Scout V2.1 4x";
+    const char* lbl_rg   = (cur_ai == ai_upscale::AiMode::Worker) ? "Worker V2 4x RG" : "Scout V2.1 4x RG";
+    const char* lbl_ba   = (cur_ai == ai_upscale::AiMode::Worker) ? "Worker V2 4x BA" : "Scout V2.1 4x BA";
+    constexpr size_t kAiHashCacheMax = 512u;
+    uint32_t done = 0u;
+    while (!g_aiPending.empty() && done < max_jobs) {
+      if (g_aiPending.front().queued_frame >= cur_frame) break;
+      AiPending item = std::move(g_aiPending.front());
+      g_aiPending.pop_front();
+      if (item.mode != cur_ai) continue;
+      auto it = g_textureCache.find(item.key);
+      if (it == g_textureCache.end() || it->second.ai_state != 1u || !item.src) continue;
+      const uint64_t ckey = ai_cache_key(item.mode, item.hash_id, item.partner_hash_id, item.params.width, item.params.height, item.params.border_u, item.params.border_v, item.params.alpha_kind_override);
+      if (item.is_dual_ia8) {
+        auto it2 = g_textureCache.find(item.partner_key);
+        if (it2 == g_textureCache.end() || !item.partner_src) { it->second.ai_state = 2u; continue; }
+        TextureHandle hd0 = new_storage_texture_2d(item.params.width * 4u, item.params.height * 4u, lbl_rg);
+        TextureHandle hd1 = new_storage_texture_2d(item.params.width * 4u, item.params.height * 4u, lbl_ba);
+        if (!hd0 || !hd1) { it->second.ai_state = 2u; it2->second.ai_state = 2u; continue; }
+        add_ai_upscale(ai_upscale::Job{item.mode, item.src, hd0, item.partner_src, hd1, item.params, item.worker_cond});
+        if (g_aiHashCache.size() > kAiHashCacheMax) {
+          auto vic = std::min_element(g_aiHashCache.begin(), g_aiHashCache.end(), [](const auto& a, const auto& b){ return a.second.last_use < b.second.last_use; });
+          g_aiHashCache.erase(vic);
+        }
+        g_aiHashCache.insert_or_assign(ckey, AiHashEntry{hd0, hd1, ++g_aiHashClock});
+        const auto c0 = calc_texture_size(hd0->format, hd0->size.width, hd0->size.height, hd0->mipCount);
+        const auto c1 = calc_texture_size(hd1->format, hd1->size.width, hd1->size.height, hd1->mipCount);
+        g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it->second.bytes + c0;
+        it->second.handle = std::move(hd0); it->second.bytes = c0; it->second.ai_state = 2u;
+        g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it2->second.bytes + c1;
+        it2->second.handle = std::move(hd1); it2->second.bytes = c1; it2->second.ai_state = 2u;
+      } else {
+        TextureHandle hd = new_storage_texture_2d(item.params.width * 4u, item.params.height * 4u, lbl_base);
+        if (!hd) { it->second.ai_state = 2u; continue; }
+        add_ai_upscale(ai_upscale::Job{item.mode, item.src, hd, {}, {}, item.params, item.worker_cond});
+        if (g_aiHashCache.size() > kAiHashCacheMax) {
+          auto vic = std::min_element(g_aiHashCache.begin(), g_aiHashCache.end(), [](const auto& a, const auto& b){ return a.second.last_use < b.second.last_use; });
+          g_aiHashCache.erase(vic);
+        }
+        g_aiHashCache.insert_or_assign(ckey, AiHashEntry{hd, {}, ++g_aiHashClock});
+        const auto cost = calc_texture_size(hd->format, hd->size.width, hd->size.height, hd->mipCount);
+        g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it->second.bytes + cost;
+        it->second.handle = std::move(hd);
+        it->second.bytes = cost;
+        it->second.ai_state = 2u;
+      }
+      done += (uint64_t(item.params.width) * item.params.height > heavy_thresh) ? max_jobs : 1u;
+    }
+  };
+  auto eval_gx_acomp = [](uint32_t op, int32_t ref) -> bool {
+    switch (op) {
+      case 0u: return false;         // Never
+      case 1u: return 0 < ref;       // Less
+      case 2u: return 0 == ref;      // Equal
+      case 3u: return 0 <= ref;      // LEqual
+      case 4u: return 0 > ref;       // Greater
+      case 5u: return 0 != ref;      // NEqual
+      case 6u: return 0 >= ref;      // GEqual
+      default: return true;          // Always
+    }
+  };
+  const bool c0_pass = eval_gx_acomp(plan.pipeline.shader.alpha_comp0, plan.pixel_constants.alpha_ref[0]);
+  const bool c1_pass = eval_gx_acomp(plan.pipeline.shader.alpha_comp1, plan.pixel_constants.alpha_ref[1]);
+  bool a0_passes = true;
+  switch (plan.pipeline.shader.alpha_logic) {
+    case 0u: a0_passes = c0_pass && c1_pass; break;  // AND
+    case 1u: a0_passes = c0_pass || c1_pass; break;  // OR
+    case 2u: a0_passes = c0_pass != c1_pass; break;  // XOR
+    default: a0_passes = c0_pass == c1_pass; break;  // XNOR
+  }
+  const bool real_blend = (plan.pipeline.blend_subtract != 0u) ||
+                          (plan.pipeline.blend_enable != 0u && !(plan.pipeline.src_factor == 1u && plan.pipeline.dst_factor == 0u));
+  const bool draw_uses_alpha_trans = (!a0_passes) || real_blend;
+  const int32_t draw_ak_override = draw_uses_alpha_trans ? -1 : 0;  // opaque 3D meshes: never cutout-hide matte/specular A==0 pixels!
+  const auto texture_for = [&](const core::PlanTexture& map, uint32_t wrap_u = 0u, uint32_t wrap_v = 0u, bool defer_dual_ia8 = false, TextureKey* out_key = nullptr) -> TextureHandle {
     const uint32_t address = map.address, size = map.size, format = map.format, width = map.width, height = map.height;
     const void* const data = map.data;
     const uint32_t available = map.available;
@@ -4314,8 +4450,9 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     const uint32_t tlut_available = map.tlut_available;
     const uint64_t known_hash = map.content_hash;
     if (g_texturePackFlush.exchange(false, std::memory_order_relaxed)) {  // pack toggled: re-resolve every texture
-      g_textureCache.clear(); g_textureSlots.clear(); g_textureCacheStats.resident_bytes = 0; g_textureCacheStats.entries = 0;
+      g_aiPending.clear(); g_aiSlotFrame.clear(); g_aiLastDrainFrame = 0; g_textureCache.clear(); g_textureSlots.clear(); g_textureCacheStats.resident_bytes = 0; g_textureCacheStats.entries = 0;
     }
+    drain_ai_pending();
     // Only texture copies own tiled texels. A display copy shares the address
     // table for presentation, but must not shadow a texture supplied in RAM.
     const auto inf = g_efbCopyInfo.find(address);
@@ -4406,6 +4543,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           it->second.handle = hd; it->second.bytes = cost; it->second.pack.clear();
         } else if (failed) it->second.pack.clear();          // keep the original for good
       }
+      if (out_key) *out_key = key;
       return it->second.handle;
     }
     // miss: decode one level to RGBA8 (palette formats through the TLUT bytes in use)
@@ -4423,7 +4561,13 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     // GPU decode (tex_gpu_decode.cpp): the texels go up raw and a compute pass writes the RGBA8 the CPU decoder
     // would; the CPU decodes when something here reads the RGBA8 (texture dump, lighting texture means).
     static const bool tex_dump_on = [] { const char* d = first_set(NIMBUS_DEVENV("GC_TEX_DUMP"), NIMBUS_DEVENV("SAGAS_TEX_DUMP")); return d != nullptr && *d != 0; }();
-    const bool gpu_texdecode = tex_gpu_decode::enabled() && !tex_dump_on && !(lfx::any() && lfx::wants_tex_means());
+    const ai_upscale::AiMode cur_ai_decode = ai_upscale::effective_mode();
+    const bool need_cpu_for_worker =
+        (cur_ai_decode == ai_upscale::AiMode::Worker && g_texturePack.files.empty() &&
+         width >= 8u && height >= 8u &&
+         width <= ai_upscale::max_dim(cur_ai_decode) && height <= ai_upscale::max_dim(cur_ai_decode) &&
+         (uint64_t(width) * height) <= ai_upscale::max_pixels(cur_ai_decode));
+    const bool gpu_texdecode = tex_gpu_decode::enabled() && !tex_dump_on && !need_cpu_for_worker && !(lfx::any() && lfx::wants_tex_means());
     bool decodable;
     if (gpu_texdecode) {  // the compute pass takes whole-tile textures; anything else goes to the CPU decoder
       decoded.clear();
@@ -4477,8 +4621,66 @@ static bool record_one_plan(const core::DrawPlan& plan) {
           g_textureCacheStats.resident_bytes-=victim->second.bytes;
           g_textureCache.erase(victim);++g_textureCacheStats.evictions;
         }
-        g_textureCache.emplace(key,CachedTexture{handle,cost,++g_textureCacheClock,pending_pack,textureStyle});
-        g_textureCacheStats.resident_bytes+=cost;
+        uint8_t ai_st = 0u;
+        const ai_upscale::AiMode cur_ai = ai_upscale::effective_mode();
+        const uint64_t ai_cur_f = current_frame_id();
+        const TextureSlotKey ai_skey{address, tsize, format, width, height, tlut_address};
+        bool is_streaming_fmv = false;
+        if (width >= 8u && height >= 8u) {
+          if (g_aiSlotFrame.size() > 65536u) g_aiSlotFrame.clear();
+          auto [sfit, inserted] = g_aiSlotFrame.emplace(ai_skey, ai_cur_f);
+          if (!inserted) {
+            is_streaming_fmv = (ai_cur_f > sfit->second && (ai_cur_f - sfit->second) <= 8u);
+            sfit->second = ai_cur_f;
+          }
+        }
+        const bool want_ai = cur_ai != ai_upscale::AiMode::Off && g_texturePack.files.empty() &&
+                             pending_pack.empty() && !is_streaming_fmv && handle &&
+                             handle->format == wgpu::TextureFormat::RGBA8Unorm &&
+                             handle->size.width == width && handle->size.height == height &&
+                             width >= 8u && height >= 8u &&
+                             width <= ai_upscale::max_dim(cur_ai) && height <= ai_upscale::max_dim(cur_ai) &&
+                             (uint64_t(width) * height) <= ai_upscale::max_pixels(cur_ai);
+        if (out_key) *out_key = key;
+        if (want_ai && !defer_dual_ia8) {
+          scout_v21::UpscaleParams sp{};
+          sp.width = width;
+          sp.height = height;
+          sp.format_id = gx_to_ai_format_id(format);
+          sp.alpha_kind_override = draw_ak_override;
+          sp.border_u = wrap_u <= 2u ? wrap_u : 0u;
+          sp.border_v = wrap_v <= 2u ? wrap_v : 0u;
+          const uint64_t ckey = ai_cache_key(cur_ai, content_hash, 0u, width, height, sp.border_u, sp.border_v, sp.alpha_kind_override);
+          if (auto hit = g_aiHashCache.find(ckey); hit != g_aiHashCache.end() && hit->second.hd) {
+            hit->second.last_use = ++g_aiHashClock;
+            handle = hit->second.hd;
+            ai_st = 2u;
+          } else {
+            worker_v2_rt::CondFeatures wcond{};
+            if (cur_ai == ai_upscale::AiMode::Worker && !decoded.empty()) {
+              wcond = worker_v2_rt::extract_cond_features(decoded.data(), width, height, sp.alpha_kind_override);
+            }
+            if (ai_upscale::frame_budget(cur_ai) == 0u) {
+              const char* lbl = (cur_ai == ai_upscale::AiMode::Worker) ? "Worker V2 4x" : "Scout V2.1 4x";
+              TextureHandle hd = new_storage_texture_2d(width * 4u, height * 4u, lbl);
+              if (hd) {
+                add_ai_upscale(ai_upscale::Job{cur_ai, handle, hd, {}, {}, sp, wcond});
+                handle = std::move(hd);
+                ai_st = 2u;
+              }
+            } else {
+              AiPending pend{};
+              pend.mode = cur_ai;
+              pend.key = key; pend.src = handle; pend.hash_id = content_hash; pend.params = sp;
+              pend.worker_cond = wcond; pend.queued_frame = current_frame_id();
+              g_aiPending.push_back(std::move(pend));
+              ai_st = 1u;
+            }
+          }
+        }
+        const auto final_cost = calc_texture_size(handle->format, handle->size.width, handle->size.height, handle->mipCount);
+        g_textureCache.emplace(key,CachedTexture{handle,final_cost,++g_textureCacheClock,pending_pack,textureStyle,ai_st});
+        g_textureCacheStats.resident_bytes+=final_cost;
         {  // per-slot bound (see kTexSlotKeep)
           if (g_textureSlots.size() > 65536) g_textureSlots.clear();  // slot history only; the cache is unaffected
           auto& seen = g_textureSlots[TextureSlotKey{address, tsize, format, width, height, tlut_address}];
@@ -4530,7 +4732,7 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   };
   if (textured && plan.texmap_mask == 0u) {
     if (!plan.primary.valid) return true;  // the shader samples a texture the plan does not name: not drawable
-    const TextureHandle tex = texture_for(plan.primary);
+    const TextureHandle tex = texture_for(plan.primary, plan.primary.sampler.host_address_u, plan.primary.sampler.host_address_v);
     if (!tex) return true;  // no texels (unresolved data, a CI texture without palette): not drawable
     heldSamplers.push_back(sampler_ref(sampler_from_plan(plan.primary.sampler)));
     push_entry(TexEntry{.binding = 0, .textureView = tex->sampleTextureView.Get()});
@@ -4539,22 +4741,103 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   } else if (textured) {
     // several texmaps: texmap t at its own bindings with its own sampler; any texmap the mask names but the plan
     // cannot provide makes the whole draw undrawable
+    // Detect GameCube dual-IA8 TLUT pairs (same texel address/dims/CI format, tlut_format==0 IA8, RG=lower tlut_addr, BA=higher tlut_addr)
+    int8_t dual_partner[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+    bool dual_is_rg[8] = {};
+    for (uint32_t a = 0u; a < 8u; ++a) {
+      if (!((plan.texmap_mask >> a) & 1u) || dual_partner[a] >= 0) continue;
+      const auto& pa = plan.textures[a];
+      if (!pa.valid || !core::is_ci_format(pa.format) || !pa.has_tlut || pa.tlut_format != 0u) continue;
+      for (uint32_t b = a + 1u; b < 8u; ++b) {
+        if (!((plan.texmap_mask >> b) & 1u) || dual_partner[b] >= 0) continue;
+        const auto& pb = plan.textures[b];
+        if (!pb.valid || pb.address != pa.address || pb.format != pa.format || pb.width != pa.width ||
+            pb.height != pa.height || !pb.has_tlut || pb.tlut_format != 0u || pb.tlut_address == pa.tlut_address) continue;
+        dual_partner[a] = int8_t(b); dual_partner[b] = int8_t(a);
+        if (pa.tlut_address < pb.tlut_address) { dual_is_rg[a] = true; dual_is_rg[b] = false; }
+        else { dual_is_rg[a] = false; dual_is_rg[b] = true; }
+        break;
+      }
+    }
+    TextureKey slot_keys[8]{};
+    TextureHandle slot_tex[8]{};
     bool ok = true;
     for (uint32_t rest = plan.texmap_mask & 0xFFu; rest != 0u; rest &= rest - 1u) {
       const auto t = static_cast<uint32_t>(std::countr_zero(rest));
       const core::PlanTexture& pt = plan.textures[t];
-      TextureHandle tex = pt.valid ? texture_for(pt) : TextureHandle{};
+      const bool is_dual = dual_partner[t] >= 0;
+      TextureHandle tex = pt.valid ? texture_for(pt, plan.samplers[t].host_address_u, plan.samplers[t].host_address_v, is_dual, &slot_keys[t]) : TextureHandle{};
       if (!tex) {
         ok = false;
         break;
       }
+      slot_tex[t] = tex;
       heldTextures.push_back(std::move(tex));
       heldSamplers.push_back(sampler_ref(sampler_from_plan(plan.samplers[t])));
       {
-        const uint32_t binding = core::texmap_texture_binding(plan.texmap_mask, t);  // shared rule (shader.hpp)
+        const uint32_t binding = core::texmap_texture_binding(plan.texmap_mask, t);
         push_entry(TexEntry{.binding = binding, .textureView = heldTextures.back()->sampleTextureView.Get()});
-        push_entry(TexEntry{
-            .binding = binding + 1u, .sampler = heldSamplers.back().Get()});
+        push_entry(TexEntry{.binding = binding + 1u, .sampler = heldSamplers.back().Get()});
+      }
+    }
+    // Enqueue / instant-hit any detected dual-IA8 pair jointly as ONE true RGBA8 AI upscale!
+    const ai_upscale::AiMode cur_ai_dual = ai_upscale::effective_mode();
+    if (ok && cur_ai_dual != ai_upscale::AiMode::Off && g_texturePack.files.empty()) {
+      for (uint32_t a = 0u; a < 8u; ++a) {
+        if (!dual_is_rg[a] || dual_partner[a] < 0) continue;
+        const uint32_t b = uint32_t(dual_partner[a]);
+        auto it_rg = g_textureCache.find(slot_keys[a]);
+        auto it_ba = g_textureCache.find(slot_keys[b]);
+        if (it_rg == g_textureCache.end() || it_ba == g_textureCache.end()) continue;
+        if (it_rg->second.ai_state != 0u || it_ba->second.ai_state != 0u) continue;
+        const auto& pt = plan.textures[a];
+        const auto& pt_b = plan.textures[b];
+        if (pt.width < 8u || pt.height < 8u || pt.width > ai_upscale::max_dim(cur_ai_dual) || pt.height > ai_upscale::max_dim(cur_ai_dual) ||
+            (uint64_t(pt.width) * pt.height) > ai_upscale::max_pixels(cur_ai_dual)) continue;
+        if (!slot_tex[a] || !slot_tex[b] || slot_tex[a]->size.width != pt.width || slot_tex[b]->size.width != pt.width) continue;
+        scout_v21::UpscaleParams sp{};
+        sp.width = pt.width; sp.height = pt.height;
+        sp.format_id = gx_to_ai_format_id(pt.format);
+        sp.alpha_kind_override = draw_ak_override;
+        sp.border_u = plan.samplers[a].host_address_u <= 2u ? plan.samplers[a].host_address_u : 0u;
+        sp.border_v = plan.samplers[a].host_address_v <= 2u ? plan.samplers[a].host_address_v : 0u;
+        const uint64_t ckey = ai_cache_key(cur_ai_dual, slot_keys[a].content_hash, slot_keys[b].content_hash, pt.width, pt.height, sp.border_u, sp.border_v, sp.alpha_kind_override);
+        if (auto hit = g_aiHashCache.find(ckey); hit != g_aiHashCache.end() && hit->second.hd && hit->second.partner_hd) {
+          hit->second.last_use = ++g_aiHashClock;
+          const auto c0 = calc_texture_size(hit->second.hd->format, hit->second.hd->size.width, hit->second.hd->size.height, hit->second.hd->mipCount);
+          const auto c1 = calc_texture_size(hit->second.partner_hd->format, hit->second.partner_hd->size.width, hit->second.partner_hd->size.height, hit->second.partner_hd->mipCount);
+          g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it_rg->second.bytes + c0;
+          it_rg->second.handle = hit->second.hd; it_rg->second.bytes = c0; it_rg->second.ai_state = 2u;
+          g_textureCacheStats.resident_bytes = g_textureCacheStats.resident_bytes - it_ba->second.bytes + c1;
+          it_ba->second.handle = hit->second.partner_hd; it_ba->second.bytes = c1; it_ba->second.ai_state = 2u;
+        } else {
+          worker_v2_rt::CondFeatures wcond{};
+          if (cur_ai_dual == ai_upscale::AiMode::Worker && pt.data && pt.tlut_data && pt_b.data && pt_b.tlut_data) {
+            static thread_local std::vector<uint8_t> dec_rg, dec_ba;
+            const size_t nbytes = size_t(pt.width) * pt.height * 4u;
+            dec_rg.resize(nbytes);
+            dec_ba.resize(nbytes);
+            const uint32_t ts_a = std::min(pt.size, pt.available);
+            const uint32_t ts_b = std::min(pt_b.size, pt_b.available);
+            const bool ok_a = ngx::decode_texture_rgba8(pt.format, pt.width, pt.height, static_cast<const uint8_t*>(pt.data), ts_a,
+                                                          static_cast<const uint8_t*>(pt.tlut_data), pt.tlut_format, pt.tlut_available / 2u, dec_rg.data());
+            const bool ok_b = ngx::decode_texture_rgba8(pt_b.format, pt_b.width, pt_b.height, static_cast<const uint8_t*>(pt_b.data), ts_b,
+                                                          static_cast<const uint8_t*>(pt_b.tlut_data), pt_b.tlut_format, pt_b.tlut_available / 2u, dec_ba.data());
+            if (ok_a && ok_b) {
+              wcond = worker_v2_rt::extract_cond_features_dual_ia8(dec_rg.data(), dec_ba.data(), pt.width, pt.height, sp.alpha_kind_override);
+            }
+          }
+          AiPending pend{};
+          pend.mode = cur_ai_dual;
+          pend.key = slot_keys[a]; pend.src = slot_tex[a];
+          pend.partner_key = slot_keys[b]; pend.partner_src = slot_tex[b];
+          pend.is_dual_ia8 = true;
+          pend.hash_id = slot_keys[a].content_hash; pend.partner_hash_id = slot_keys[b].content_hash;
+          pend.params = sp; pend.worker_cond = wcond; pend.queued_frame = current_frame_id();
+          g_aiPending.push_back(std::move(pend));
+          it_rg->second.ai_state = 1u;
+          it_ba->second.ai_state = 1u;
+        }
       }
     }
     if (!ok) return true;

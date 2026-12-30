@@ -14,7 +14,7 @@ namespace nimbus::sagas {
 namespace nui {
 // Pages in rail order. `old` = the page number of the earlier menus (SettingsMenu::page, SAGAS_MENU_OPEN, scripts), kept as its meaning.
 struct PageDef { int old; const char* name; int icon; };
-inline constexpr PageDef kPages[] = {{0, "Video", kIcDisplay}, {1, "Performance", kIcGauge}, {5, "Audio", kIcSpeaker}, {3, "Controls", kIcPad},
+inline constexpr PageDef kPages[] = {{0, "Video", kIcDisplay}, {9, "AI", kIcSpark}, {1, "Performance", kIcGauge}, {5, "Audio", kIcSpeaker}, {3, "Controls", kIcPad},
                                      {4, "Shortcuts", kIcKeys}, {2, "Saves", kIcSave}, {6, "Cheats", kIcCode}, {7, "Online", kIcOnline}, {8, "About", kIcInfo}};
 inline constexpr int kPageCount = int(sizeof kPages / sizeof kPages[0]);
 struct MenuState { bool popup_prev = false, focus_rail = false, want_quit = false, want_leave = false; };   // want_leave: 2.2 MENU, the Back question (Android)
@@ -213,7 +213,7 @@ inline void draw_menu(SettingsMenu& m, const HudMetrics& hm, bool just_opened) {
 #endif
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // which pages this game has (SettingsMenu::page_listed: only what its console reads)
-    if (m.force_tab >= 0) { m.page = std::clamp(m.force_tab, 0, 8); m.force_tab = -1; }
+    if (m.force_tab >= 0) { m.page = std::clamp(m.force_tab, 0, 9); m.force_tab = -1; }
     int vis[kPageCount], nvis = 0;
     for (int i = 0; i < kPageCount; i++) if (m.page_listed(kPages[i].old)) vis[nvis++] = i;
     int cur = 0; { bool found = false; for (int j = 0; j < nvis; j++) if (kPages[vis[j]].old == m.page) { cur = j; found = true; } if (!found) m.page = kPages[vis[0]].old; }
@@ -289,6 +289,8 @@ inline void draw_menu(SettingsMenu& m, const HudMetrics& hm, bool just_opened) {
         case 5: m.page_audio(); break;
         case 6: m.page_cheats(); break;
         case 7: m.netplay.page(m.input_system() == input::System::PSP, m.game_id_text() == "UCES00422"); break;
+        case 8: m.page_about(); break;
+        case 9: m.page_ai(); break;
         default: m.page_about(); break;
       }
       gap(28); }

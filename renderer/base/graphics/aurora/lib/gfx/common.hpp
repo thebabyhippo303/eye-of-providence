@@ -382,6 +382,9 @@ struct Job;
 }
 bool reserve_tex_decode_scratch(uint32_t bytes, uint32_t* offset);
 void add_tex_decode(const tex_gpu_decode::Job& job);
+namespace ai_upscale { struct Job; }
+void add_ai_upscale(const ai_upscale::Job& job);
+uint64_t current_frame_id();
 template <typename T>
 static Range push_verts(ArrayRef<T> data, size_t alignment) {
   return push_verts(reinterpret_cast<const uint8_t*>(data.data()), data.size() * sizeof(T), alignment);

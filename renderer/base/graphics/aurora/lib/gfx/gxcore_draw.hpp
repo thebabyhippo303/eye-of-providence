@@ -173,7 +173,9 @@ struct TextureCacheTally {
 const TextureCacheTally& texture_cache_tally();
 // GC_TEX_PACK replacement textures: on/off at run time (flushes the texture cache on the GPU thread).
 void set_texture_pack_enabled(bool on);
+void flush_texture_cache();
 bool texture_pack_enabled();
+bool has_texture_pack();
 // Scale tier of a tiered pack (subfolders 2x, 3x, ...): the largest tier not above this one is used, else the
 // smallest above it. Changing it re-resolves every texture.
 void set_texture_pack_tier(int tier);

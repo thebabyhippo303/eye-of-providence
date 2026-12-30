@@ -1214,6 +1214,7 @@ bool initialize(AuroraBackend auroraBackend) {
       case wgpu::FeatureName::DualSourceBlending:
       case wgpu::FeatureName::TextureComponentSwizzle:
       case wgpu::FeatureName::TextureCompressionASTC:
+      case wgpu::FeatureName::ShaderF16:
       case wgpu::FeatureName::TextureCompressionBC: wanted = true; break;
 #ifdef NIMBUS_PS2_GS
       case wgpu::FeatureName::Depth32FloatStencil8: wanted = true; break;  // PS2 GS path: DATE via stencil (PS2 builds only)

@@ -28,6 +28,7 @@
 #include <aurora/aurora.h>
 #include <aurora/imgui.h>
 #include "window.hpp"
+#include "gfx/ai_upscale.hpp"
 #include "gfx/gxcore_draw.hpp"
 #include "gfx/png_io.hpp"
 #include "live_io.h"
@@ -129,8 +130,8 @@ struct SettingsMenu {
   providence_menu_init(*this);
   controls->speed=fixed_game_speed?1.0:settings.get("speed",100)/100.0;apply_volume();
   // SAGAS_SPEED=<percent> (0 = unlimited): benchmark override for this run only, not saved.
-  if(const char* e=std::getenv("SAGAS_SPEED");e&&!fixed_game_speed)controls->speed=std::max(0,std::atoi(e))/100.0;apply_textures();apply_aspect();apply_frame_rate();controls->cheats_enabled=settings.get("cheats_enabled",0);
-  // SAGAS_MENU_OPEN=<page 0-8, the numbers of page_listed>: start with the menu open (screenshots/tests).
+  if(const char* e=std::getenv("SAGAS_SPEED");e&&!fixed_game_speed)controls->speed=std::max(0,std::atoi(e))/100.0;apply_textures();apply_ai_mode();apply_aspect();apply_frame_rate();controls->cheats_enabled=settings.get("cheats_enabled",0);
+  // SAGAS_MENU_OPEN=<page 0-9, the numbers of page_listed>: start with the menu open (screenshots/tests).
   if(const char* e=NIMBUS_DEVENV("SAGAS_MENU_OPEN")){open=true;force_tab=std::atoi(e);toggle_nav(true);}
  }
  int force_tab=-1;
@@ -213,14 +214,18 @@ struct SettingsMenu {
    const int ts=settings.get("texture_tier",0);return t+"HD pack loaded "+(ts>0?std::to_string(ts)+"x":"auto ("+std::to_string(n)+"x)")+", "+std::to_string(ps2_pack_hits.load(std::memory_order_relaxed))+" replaced";}
   if(host_cel){int n=look==Look::Classic?1:settings.get("agb_scale",3);const char* p=std::getenv("NIMBUS_AGB_PACK");return std::to_string(n)+"x ("+std::to_string(n*240)+"x"+std::to_string(n*160)+"), "+(look!=Look::Classic&&p&&*p&&settings.get("texture_pack",1)?"HD pack":"original textures");}
   const unsigned k=internal_scale?*internal_scale:1u;std::string t=std::to_string(k)+"x ("+std::to_string(640u*k)+"x"+std::to_string(480u*k)+"), ";
-  if(info.textures==0)return t+"original textures (no pack loaded)";
+  if(info.textures==0){
+   const auto am=aurora::gfx::ai_upscale::effective_mode();
+   if(am==aurora::gfx::ai_upscale::AiMode::Scout)return t+"APIS Scout V2.1 4x (live)";
+   if(am==aurora::gfx::ai_upscale::AiMode::Worker)return t+"APIS Worker V2 4x (live)";
+   return t+"original textures (no pack loaded)";}
   if(!gx::texture_pack_enabled())return t+"original textures";
   if(info.tiers.empty())return t+"HD textures";
   int used=0;for(int x:info.tiers)if(x<=gx::texture_pack_tier())used=x;if(!used)used=info.tiers.front();
   return t+"HD textures "+std::to_string(used)+"x";}
  void set_look(Look l){namespace gx=aurora::gfx::gxcore;look=l;
-  if(l==Look::Classic){apply_scale(1);gx::set_texture_pack_enabled(false);}
-  else{apply_scale(unsigned(std::clamp(settings.get("scale",int(*internal_scale)),1,6)));apply_textures();}
+  if(l==Look::Classic){apply_scale(1);gx::set_texture_pack_enabled(false);apply_ai_mode();}
+  else{apply_scale(unsigned(std::clamp(settings.get("scale",int(*internal_scale)),1,6)));apply_textures();apply_ai_mode();}
   apply_aspect();apply_frame_rate();
   const bool fps60=native_fps()<45.0&&settings.get("frame_rate",0)==1;
   if(l!=Look::Settings)show_toast(std::string(l==Look::Classic?"Classic":"Remastered")+" graphics - "+graphics_summary()+(l==Look::Classic?classic_extra():fps60?", 60 fps":""));}
@@ -362,6 +367,7 @@ struct SettingsMenu {
   aurora::window::set_present_aspect(m==2||(m==0&&auto_wide)?16.f/9.f:m==3?-1.f:0.f);}
  void update_aspect(){  // once a frame
   apply_agb_resolution();
+  aurora::gfx::ai_upscale::set_hd_pack_loaded(hd_pack_loaded_now());
   if(content_aspect.load(std::memory_order_relaxed)>0.f){apply_aspect();apply_frame_rate();return;}
   auto& v=nimbus::gxcore::widescreen_votes();const std::uint32_t w=v.wide.exchange(0),n=v.normal.exchange(0);
   static const bool dbg=NIMBUS_DEVENV("SAGAS_ASPECT_DEBUG")!=nullptr;static std::uint32_t dw=0,dn=0,df=0;
@@ -379,6 +385,82 @@ struct SettingsMenu {
  // resolution, else 2/3/4/6...). A tiered pack picks the largest tier not above the wanted one.
  int texture_tier_wanted()const{const int t=settings.get("texture_tier",0);return t>0?t:int(internal_scale?*internal_scale:1);}
  void apply_textures(){namespace gx=aurora::gfx::gxcore;gx::set_texture_pack_enabled(settings.get("texture_pack",1)!=0);gx::set_texture_pack_tier(texture_tier_wanted());}
+ bool hd_pack_loaded_now()const{
+  const auto s=sys();
+  if(s==input::System::PSP){
+#if defined(NIMBUS_PSP_GE) && NIMBUS_PSP_GE
+   return nimbus::sagas::psp_texpack_status().loaded;
+#else
+   return false;
+#endif
+  }
+  if(s==input::System::PS2)return ps2_pack_loaded.load(std::memory_order_relaxed);
+  if(s==input::System::GBA){const char* p=std::getenv("NIMBUS_AGB_PACK");return p&&*p&&std::strcmp(p,"none")!=0&&agb_pack_scale()>0u;}
+  return aurora::gfx::gxcore::has_texture_pack()||aurora::gfx::gxcore::texture_pack_info().textures>0;
+ }
+ void apply_ai_mode(){
+  namespace ai=aurora::gfx::ai_upscale;
+  namespace gx=aurora::gfx::gxcore;
+  const bool pack=hd_pack_loaded_now();
+  ai::set_hd_pack_loaded(pack);
+  const bool gc=(sys()==input::System::GC);
+  const int saved=std::clamp(settings.get("ai_mode",0),0,2);
+  ai::AiMode want=(!gc||look==Look::Classic||pack)?ai::AiMode::Off:ai::AiMode(saved);
+  const ai::AiMode prev=ai::effective_mode();
+  if(!ai::set_mode(want))want=ai::AiMode::Off;
+  if(ai::effective_mode()!=prev)gx::flush_texture_cache();
+ }
+ // ---- AI (Live Real-Time Upscaling: Scout V2.1 / Worker V2, mutually exclusive, locked off when an HD pack is loaded) ----
+ void page_ai(){
+  using namespace nui;
+  namespace ai=aurora::gfx::ai_upscale;
+  namespace gx=aurora::gfx::gxcore;
+  const bool pack=hd_pack_loaded_now();
+  ai::set_hd_pack_loaded(pack);
+  const bool gc=(sys()==input::System::GC);
+  head("LIVE AI UPSCALING");
+  if(pack)note("Locked off because an HD texture pack is already loaded for this game. Unlink the HD texture pack in the launcher and restart to use live AI upscaling.",kGold);
+  else if(!gc)note("Live AI upscaling runs on the GameCube renderer. On this console, use an HD texture pack from APIS Pack Forge.");
+  else note("Mutually exclusive real-time 4x texture upscalers. Both start off and stay off whenever an HD texture pack is loaded.");
+  const bool scout_avail=ai::available(ai::AiMode::Scout);
+  const bool worker_avail=ai::available(ai::AiMode::Worker);
+  const ai::AiMode eff=(gc&&!pack)?ai::effective_mode():ai::AiMode::Off;
+  bool scout_on=(eff==ai::AiMode::Scout);
+  bool worker_on=(eff==ai::AiMode::Worker);
+  const bool scout_dis=pack||!gc||!scout_avail;
+  const bool worker_dis=pack||!gc||!worker_avail;
+  const char* scout_sub=pack?"Locked off while an HD texture pack is loaded"
+   :!gc?"Available on GameCube"
+   :!scout_avail?"Scout V2.1 weights are not available in this build"
+   :"Lightweight real-time 4x (~380K weights) for handhelds, iGPUs, and everyday GPUs";
+  const char* worker_sub=pack?"Locked off while an HD texture pack is loaded"
+   :!gc?"Available on GameCube"
+   :!worker_avail?"Worker V2 weights are not available in this build"
+   :"Higher-quality real-time 4x (~4.09M weights) for fast discrete GPUs (e.g. RTX 5070)";
+  if(toggle_row("##ai_scout",kIcSpark,"APIS Scout V2.1 (4x)",scout_sub,&scout_on,kNow,scout_dis)){
+   const ai::AiMode next=scout_on?ai::AiMode::Scout:ai::AiMode::Off;
+   settings.set("ai_mode",int(next));
+   if(look==Look::Classic&&next!=ai::AiMode::Off)look=Look::Settings;
+   const bool ok=ai::set_mode(look==Look::Classic?ai::AiMode::Off:next);
+   gx::flush_texture_cache();
+   show_toast(ok?std::string("AI - ")+ai::mode_name(ai::effective_mode()):"Could not enable APIS Scout V2.1");
+  }
+  if(toggle_row("##ai_worker",kIcBolt,"APIS Worker V2 (4x)",worker_sub,&worker_on,kNow,worker_dis)){
+   const ai::AiMode next=worker_on?ai::AiMode::Worker:ai::AiMode::Off;
+   settings.set("ai_mode",int(next));
+   if(look==Look::Classic&&next!=ai::AiMode::Off)look=Look::Settings;
+   const bool ok=ai::set_mode(look==Look::Classic?ai::AiMode::Off:next);
+   gx::flush_texture_cache();
+   show_toast(ok?std::string("AI - ")+ai::mode_name(ai::effective_mode()):"Could not enable APIS Worker V2");
+  }
+  const char* active_str=pack?"Off (HD pack loaded)"
+   :!gc?"Unavailable on this console"
+   :(look==Look::Classic&&settings.get("ai_mode",0)!=0)?"Off (Classic graphics)"
+   :ai::mode_name(eff);
+  const Stat st[]={{"Active AI",active_str}};
+  stat_card(st,1);
+  if(gc&&!pack&&!nui::S().touch)note("F9 cycles Off, Scout V2.1, Worker V2, and Off while you play.",kText3);
+ }
  // GBA: the linked asset pack has one size (its map header's scale, 1-8); the picked tier never exceeds it, Auto follows the internal resolution.
  // The linked pack's tier folders (1x..8x holding map.nagbmap or pack.bin), or the one map/pack in the folder: scales, ascending.
  const std::vector<unsigned>& agb_pack_tiers()const{static std::vector<unsigned> cached;static bool done=false;if(done)return cached;done=true;const char* p=std::getenv("NIMBUS_AGB_PACK");if(!p||!*p||!std::strcmp(p,"none"))return cached;

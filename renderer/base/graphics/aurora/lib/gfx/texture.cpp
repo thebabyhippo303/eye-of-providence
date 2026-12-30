@@ -156,6 +156,33 @@ TextureHandle new_dynamic_texture_2d(uint32_t width, uint32_t height, uint32_t m
                                       mips, gxFormat);
 }
 
+TextureHandle new_storage_texture_2d(uint32_t width, uint32_t height, const char* label) noexcept {
+  ZoneScopedS(3);
+  const wgpu::TextureFormat wgpuFormat = wgpu::TextureFormat::RGBA8Unorm;
+  const wgpu::Extent3D size{.width = width, .height = height, .depthOrArrayLayers = 1};
+  const wgpu::TextureDescriptor td{
+      .label = label,
+      .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding |
+               wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc,
+      .dimension = wgpu::TextureDimension::e2D,
+      .size = size,
+      .format = wgpuFormat,
+      .mipLevelCount = 1,
+      .sampleCount = 1,
+  };
+  auto texture = g_device.CreateTexture(&td);
+  const auto viewLabel = fmt::format("{} view", label);
+  const wgpu::TextureViewDescriptor vd{
+      .label = viewLabel.c_str(),
+      .format = wgpuFormat,
+      .dimension = wgpu::TextureViewDimension::e2D,
+      .mipLevelCount = 1,
+  };
+  auto textureView = texture.CreateView(&vd);
+  return std::make_shared<TextureRef>(std::move(texture), std::move(textureView), wgpu::TextureView{}, size, wgpuFormat,
+                                      1, GX_TF_RGBA8_PC);
+}
+
 TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept {
   ZoneScoped;
 
