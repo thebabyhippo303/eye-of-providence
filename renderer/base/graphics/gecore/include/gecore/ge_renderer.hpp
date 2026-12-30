@@ -62,15 +62,20 @@ struct GeReplacement {
 using GeTextureResolver = bool (*)(void* user, const char* key, unsigned tier, GeReplacement* out);
 
 // Live real-time AI upscaler callback (Scout V2.1 / Worker V2), decoupled from Aurora so standalone gecore tests stay self-contained.
+// Strictly non-blocking: enqueue() submits to a background GPU worker and poll() drains completed 4x RGBA8 textures for swap-in.
 struct GeAiUpscaler {
   uint8_t mode = 0;  // 0 = Off, 1 = Scout V2.1, 2 = Worker V2
-  uint32_t frame_budget = 0;
   uint32_t max_dim = 0;
   uint64_t max_pixels = 0;
-  bool (*encode)(void* user, const wgpu::CommandEncoder& enc,
-                 const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
-                 const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
-                 uint32_t border_u, uint32_t border_v, uint8_t mode, int32_t alpha_kind_override) = nullptr;
+  uint32_t upload_budget = 2;
+  uint64_t upload_bytes_budget = 4ull << 20;
+  bool (*enqueue)(void* user, uint64_t key, uint8_t mode,
+                  const uint8_t* src_rgba, uint32_t w, uint32_t h,
+                  uint32_t format_id, uint32_t border_u, uint32_t border_v,
+                  int32_t alpha_kind_override) = nullptr;
+  bool (*poll)(void* user, uint8_t mode, uint64_t* out_key,
+               uint32_t* out_w, uint32_t* out_h, std::vector<uint8_t>* out_rgba) = nullptr;
+  void (*cancel)(void* user) = nullptr;
   void* user = nullptr;
 };
 

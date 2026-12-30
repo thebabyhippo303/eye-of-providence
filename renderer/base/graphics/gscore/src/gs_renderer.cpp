@@ -96,7 +96,7 @@ void GsRenderer::set_options(const GsRenderOptions& o) {
       return StencilRule::Keep; }();
     n.stencil_rule = env_rule;
   }
-  if (I.hw && n.scale == I.opt.scale && n.tier == I.opt.tier && n.resolver == I.opt.resolver && n.resolver_user == I.opt.resolver_user && n.exact == I.opt.exact && n.stencil_rule == I.opt.stencil_rule && n.gs21 == I.opt.gs21 && n.depth_blur == I.opt.depth_blur && n.perf_options == I.opt.perf_options && n.ai.mode == I.opt.ai.mode && n.ai.encode == I.opt.ai.encode && n.ai.user == I.opt.ai.user) return;
+  if (I.hw && n.scale == I.opt.scale && n.tier == I.opt.tier && n.resolver == I.opt.resolver && n.resolver_user == I.opt.resolver_user && n.exact == I.opt.exact && n.stencil_rule == I.opt.stencil_rule && n.gs21 == I.opt.gs21 && n.depth_blur == I.opt.depth_blur && n.perf_options == I.opt.perf_options && n.ai.mode == I.opt.ai.mode && n.ai.enqueue == I.opt.ai.enqueue && n.ai.poll == I.opt.ai.poll && n.ai.user == I.opt.ai.user) return;
   I.opt = n;
   if (!I.hw) { I.hw = std::make_unique<GsHw>(I.dev, I.queue, n.gs21); if (nimbus::diagnostics::verbose) std::fprintf(stderr, "[gscore] direct-to-GPU core (WebGPU) active\n"); }   // 2.1: n.gs21 picks the shader texts
   I.hw->configure(n.scale, n.exact, n.tier, n.resolver, n.resolver_user, n.stencil_rule);

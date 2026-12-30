@@ -12,7 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <unordered_map>
 #include "gecore/ge_renderer.hpp"
 #include "gecore/ge_precompile.hpp"
 #include "gecore/ge_bleach_rows.hpp"   // FASTROWS per-game row sets (3.7)
@@ -64,19 +66,61 @@ bool adapt(void* user, const char* key, unsigned tier, gecore::GeReplacement* ou
   if (!a->fn || !a->fn(a->user, key, tier, &px, &w, &h) || !px) return false;
   out->rgba = px; out->w = w; out->h = h; return true;
 }
-bool psp_ai_encode(void*, const wgpu::CommandEncoder& enc,
-                   const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
-                   const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
-                   uint32_t border_u, uint32_t border_v, uint8_t mode, int32_t alpha_kind_override) {
-  aurora::gfx::scout_v21::UpscaleParams p{};
-  p.width = w;
-  p.height = h;
-  p.format_id = format_id;
-  p.alpha_kind_override = alpha_kind_override;
-  p.border_u = border_u;
-  p.border_v = border_v;
-  return aurora::gfx::ai_upscale::encode_one_view(
-      enc, src_view, dst_view_4x, src_rgba, p, aurora::gfx::ai_upscale::AiMode(mode));
+// GX-thread-only per-instance completion router so 1-window PSP Local 2-Player never drops the other console's results.
+std::unordered_map<uint64_t, std::deque<aurora::gfx::ai_upscale::AsyncResult>> g_psp_ai_routed;
+bool psp_ai_enqueue(void* user, uint64_t key, uint8_t mode,
+                    const uint8_t* src_rgba, uint32_t w, uint32_t h,
+                    uint32_t format_id, uint32_t border_u, uint32_t border_v,
+                    int32_t alpha_kind_override) {
+  if (!src_rgba || w == 0u || h == 0u) return false;
+  aurora::gfx::ai_upscale::AsyncRequest req{};
+  req.mode = aurora::gfx::ai_upscale::AiMode(mode);
+  req.key = key;
+  req.tag = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user));
+  req.width = w;
+  req.height = h;
+  req.format_id = format_id;
+  req.alpha_kind_override = alpha_kind_override;
+  req.border_u = border_u;
+  req.border_v = border_v;
+  req.rgba.assign(src_rgba, src_rgba + size_t(w) * h * 4u);
+  return aurora::gfx::ai_upscale::submit_async(std::move(req));
+}
+bool psp_ai_poll(void* user, uint8_t mode, uint64_t* out_key,
+                 uint32_t* out_w, uint32_t* out_h, std::vector<uint8_t>* out_rgba) {
+  const uint64_t my_tag = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user));
+  const auto want_mode = aurora::gfx::ai_upscale::AiMode(mode);
+  const uint64_t cur_gen = aurora::gfx::ai_upscale::current_generation();
+  auto pop_mine = [&]() -> bool {
+    auto it = g_psp_ai_routed.find(my_tag);
+    if (it == g_psp_ai_routed.end()) return false;
+    while (!it->second.empty()) {
+      auto r = std::move(it->second.front());
+      it->second.pop_front();
+      if (r.generation != cur_gen || r.mode != want_mode) continue;
+      *out_key = r.key;
+      if (r.ok) {
+        *out_w = r.width_4x;
+        *out_h = r.height_4x;
+        *out_rgba = std::move(r.rgba_4x);
+      } else {
+        *out_w = 0; *out_h = 0; out_rgba->clear();
+      }
+      return true;
+    }
+    return false;
+  };
+  if (pop_mine()) return true;
+  std::vector<aurora::gfx::ai_upscale::AsyncResult> batch;
+  if (aurora::gfx::ai_upscale::poll_completed(batch, 2u, 4u * 1024u * 1024u) == 0u) return false;
+  for (auto& r : batch) {
+    if (r.generation != cur_gen || r.mode != want_mode) continue;
+    g_psp_ai_routed[r.tag].push_back(std::move(r));
+  }
+  return pop_mine();
+}
+void psp_ai_cancel(void* user) {
+  g_psp_ai_routed.erase(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user)));
 }
 // RENDER-PERF r5b: frame-completion signal for the PSP host's back-pressure wait (sagas_gx_psp_wait_rendered below). It counts
 // PspGraphics::render() calls, i.e. the same frames as psp_grab.rendered (the hook bumps that right after render()), so the host
@@ -328,15 +372,18 @@ bool PspGraphics::render(const PspFrame& f, unsigned scale, unsigned tier, unsig
   o.ai = {};
   if (ai_m != aurora::gfx::ai_upscale::AiMode::Off) {
     o.ai.mode = uint8_t(ai_m);
-    o.ai.frame_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
     o.ai.max_dim = aurora::gfx::ai_upscale::max_dim(ai_m);
     o.ai.max_pixels = aurora::gfx::ai_upscale::max_pixels(ai_m);
-    o.ai.encode = &psp_ai_encode;
-    o.ai.user = nullptr;
+    o.ai.upload_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
+    o.ai.upload_bytes_budget = 4ull << 20;
+    o.ai.enqueue = &psp_ai_enqueue;
+    o.ai.poll = &psp_ai_poll;
+    o.ai.cancel = &psp_ai_cancel;
+    o.ai.user = this;
   }
   if (o.text_runs != r_->options().text_runs || o.retain_translation_sources != r_->options().retain_translation_sources || o.scale != r_->options().scale || o.tier != r_->options().tier || o.resolver != r_->options().resolver || o.key_index != r_->options().key_index || o.outline_scale != r_->options().outline_scale || o.shadow_enhanced != r_->options().shadow_enhanced || o.ki_style != r_->options().ki_style || o.ink_width != r_->options().ink_width
       || o.linear_present != r_->options().linear_present || !gecore::same_look(o.look, r_->options().look) || !gecore::same_touch_hud(o.touch_hud, r_->options().touch_hud)
-      || o.ai.mode != r_->options().ai.mode || o.ai.encode != r_->options().ai.encode) r_->set_options(o);   // LOOK: + look / present / live AI
+      || o.ai.mode != r_->options().ai.mode || o.ai.enqueue != r_->options().ai.enqueue) r_->set_options(o);   // LOOK: + look / present / live AI
   const bool ok = r_->render(f.ref.frame, f.ref.frame->total_bytes, f.pre.get());
   // FIX17 (netplay READY): ready once a frame was rendered. AOT precompile: every pipeline exists since prepare(): there is no warm list to drain.
   if (!g_ready.load(std::memory_order_relaxed)) g_ready.store(1, std::memory_order_release);

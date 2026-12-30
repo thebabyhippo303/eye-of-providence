@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <vector>
 #ifdef NIMBUS_RENDERER_TREE_HASH
@@ -47,19 +48,57 @@ struct DoneSignal {
 // that already submits the present blit, so the blit of a picture always follows the packets that drew it (one FIFO). No-op for other games.
 void ps2_submit_on_render_worker(void*, std::function<void()>&& work) { aurora::gfx::render_worker::enqueue_work(std::move(work)); }
 void ps2_set_submit_exec(gscore::GsRenderer& r) { gscore::GsSubmitExec e; e.enqueue = &ps2_submit_on_render_worker; r.set_submit_exec(e); }
-bool ps2_ai_encode(void*, const wgpu::CommandEncoder& enc,
-                   const wgpu::TextureView& src_view, const wgpu::TextureView& dst_view_4x,
-                   const uint8_t* src_rgba, uint32_t w, uint32_t h, uint32_t format_id,
-                   uint32_t border_u, uint32_t border_v, uint8_t mode, int32_t alpha_kind_override) {
-  aurora::gfx::scout_v21::UpscaleParams p{};
-  p.width = w;
-  p.height = h;
-  p.format_id = format_id;
-  p.alpha_kind_override = alpha_kind_override;
-  p.border_u = border_u;
-  p.border_v = border_v;
-  return aurora::gfx::ai_upscale::encode_one_view(
-      enc, src_view, dst_view_4x, src_rgba, p, aurora::gfx::ai_upscale::AiMode(mode));
+std::deque<aurora::gfx::ai_upscale::AsyncResult> g_ps2_ai_pending_out;
+bool ps2_ai_enqueue(void* user, uint64_t key, uint8_t mode,
+                    const uint8_t* src_rgba, uint32_t w, uint32_t h,
+                    uint32_t format_id, uint32_t border_u, uint32_t border_v,
+                    int32_t alpha_kind_override) {
+  if (!src_rgba || w == 0u || h == 0u) return false;
+  aurora::gfx::ai_upscale::AsyncRequest req{};
+  req.mode = aurora::gfx::ai_upscale::AiMode(mode);
+  req.key = key;
+  req.tag = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user));
+  req.width = w;
+  req.height = h;
+  req.format_id = format_id;
+  req.alpha_kind_override = alpha_kind_override;
+  req.border_u = border_u;
+  req.border_v = border_v;
+  req.rgba.assign(src_rgba, src_rgba + size_t(w) * h * 4u);
+  return aurora::gfx::ai_upscale::submit_async(std::move(req));
+}
+bool ps2_ai_poll(void*, uint8_t mode, uint64_t* out_key,
+                 uint32_t* out_w, uint32_t* out_h, std::vector<uint8_t>* out_rgba) {
+  const auto want_mode = aurora::gfx::ai_upscale::AiMode(mode);
+  const uint64_t cur_gen = aurora::gfx::ai_upscale::current_generation();
+  auto pop_one = [&]() -> bool {
+    while (!g_ps2_ai_pending_out.empty()) {
+      auto r = std::move(g_ps2_ai_pending_out.front());
+      g_ps2_ai_pending_out.pop_front();
+      if (r.generation != cur_gen || r.mode != want_mode) continue;
+      *out_key = r.key;
+      if (r.ok) {
+        *out_w = r.width_4x;
+        *out_h = r.height_4x;
+        *out_rgba = std::move(r.rgba_4x);
+      } else {
+        *out_w = 0; *out_h = 0; out_rgba->clear();
+      }
+      return true;
+    }
+    return false;
+  };
+  if (pop_one()) return true;
+  std::vector<aurora::gfx::ai_upscale::AsyncResult> batch;
+  if (aurora::gfx::ai_upscale::poll_completed(batch, 2u, 4u * 1024u * 1024u) == 0u) return false;
+  for (auto& r : batch) {
+    if (r.generation != cur_gen || r.mode != want_mode) continue;
+    g_ps2_ai_pending_out.push_back(std::move(r));
+  }
+  return pop_one();
+}
+void ps2_ai_cancel(void*) {
+  g_ps2_ai_pending_out.clear();
 }
 }  // namespace
 void ps2_stats_from(const gscore::GsRenderStats& s, NimbusPs2GfxStats* o) {
@@ -189,11 +228,14 @@ bool Ps2Graphics::render(const Ps2Frame& f, unsigned scale, unsigned tier) {
   o.ai = {};
   if (ai_m != aurora::gfx::ai_upscale::AiMode::Off) {
     o.ai.mode = uint8_t(ai_m);
-    o.ai.frame_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
     o.ai.max_dim = aurora::gfx::ai_upscale::max_dim(ai_m);
     o.ai.max_pixels = aurora::gfx::ai_upscale::max_pixels(ai_m);
-    o.ai.encode = &ps2_ai_encode;
-    o.ai.user = nullptr;
+    o.ai.upload_budget = aurora::gfx::ai_upscale::frame_budget(ai_m);
+    o.ai.upload_bytes_budget = 4ull << 20;
+    o.ai.enqueue = &ps2_ai_enqueue;
+    o.ai.poll = &ps2_ai_poll;
+    o.ai.cancel = &ps2_ai_cancel;
+    o.ai.user = this;
   }
   r_->set_options(o);
 #ifndef NIMBUS_FINAL_RELEASE   // 2.2 NOPROF: render timers, stats lines, the frame-interval log and the picture hash: dev / test renderers only

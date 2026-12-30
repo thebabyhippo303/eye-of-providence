@@ -405,18 +405,17 @@ struct GeRenderer::Impl {
   std::unordered_map<uint64_t, std::unique_ptr<Target>> targets;
   std::unordered_map<uint64_t, std::unique_ptr<Depth>> depths;
   std::unordered_map<uint64_t, TexEntry> textures;
-  // Live real-time AI upscaling (Scout V2.1 / Worker V2): 4x cache keyed by (tex_key, ai_mode).
-  struct AiPendingJob {
-    wgpu::TextureView src_view, dst_view;
-    std::shared_ptr<std::vector<uint8_t>> src_rgba;
-    uint32_t w = 0, h = 0, format_id = 18, border_u = 0, border_v = 0;
-    uint8_t mode = 0;
-    int32_t alpha_kind_override = -1;
+  // Live real-time AI upscaling (Scout V2.1 / Worker V2): strictly async background worker + 4x cache keyed by (tex_key, ai_mode, opaque_tag).
+  struct AiPendingMeta {
+    unsigned w = 0, h = 0, amax = 255;
+    uint8_t cls = 5, psm = 0;
+    uint64_t queued_frame = 0;
   };
-  struct AiSlotHist { uint64_t frame = 0, hash = 0, stream_until = 0; };
+  struct AiSlotHist { uint64_t frame = 0, h0 = 0, h1 = 0, stream_until = 0; };
   std::unordered_map<uint64_t, TexEntry> ai_textures;
-  std::vector<AiPendingJob> ai_jobs;
+  std::unordered_map<uint64_t, AiPendingMeta> ai_pending;
   std::unordered_map<uint32_t, AiSlotHist> ai_slot_hist;
+  uint32_t ai_enqueues_this_frame = 0;
   size_t ai_src_bytes = 0;
   uint32_t max_tex_dim = 8192;
   static uint32_t psm_to_format_id(uint8_t psm) {
@@ -433,11 +432,21 @@ struct GeRenderer::Impl {
   }
   void clear_ai_cache_impl() {
     ai_textures.clear();
-    ai_jobs.clear();
+    ai_pending.clear();
     ai_slot_hist.clear();
+    if (opt.ai.cancel) opt.ai.cancel(opt.ai.user);
   }
   void evict_ai_textures() {
-    if (ai_textures.size() <= 512u) return;
+#if defined(__ANDROID__)
+    static constexpr uint64_t kAiBytesBudget = 128ull << 20;
+    static constexpr size_t kAiMaxCount = 256u;
+#else
+    static constexpr uint64_t kAiBytesBudget = 384ull << 20;
+    static constexpr size_t kAiMaxCount = 512u;
+#endif
+    uint64_t abytes = 0;
+    for (const auto& kv : ai_textures) abytes += uint64_t(kv.second.w) * kv.second.h * 4u;
+    if (abytes <= kAiBytesBudget && ai_textures.size() <= kAiMaxCount) return;
     std::vector<std::pair<uint64_t, uint64_t>> by_age;
     by_age.reserve(ai_textures.size());
     for (const auto& kv : ai_textures) {
@@ -445,9 +454,50 @@ struct GeRenderer::Impl {
     }
     std::sort(by_age.begin(), by_age.end());
     for (const auto& a : by_age) {
-      if (ai_textures.size() <= 384u) break;
-      ai_textures.erase(a.second);
+      if (abytes <= kAiBytesBudget && ai_textures.size() <= kAiMaxCount * 3u / 4u) break;
+      auto it = ai_textures.find(a.second);
+      if (it != ai_textures.end()) {
+        abytes -= uint64_t(it->second.w) * it->second.h * 4u;
+        ai_textures.erase(it);
+      }
     }
+  }
+  void drain_ai_completed() {
+    if (opt.ai.mode == 0u || !opt.ai.poll || (opt.tier && opt.resolver)) return;
+    // Expire stale pending entries if background queue dropped them.
+    if (!ai_pending.empty() && (frame_no % 60u) == 0u) {
+      for (auto it = ai_pending.begin(); it != ai_pending.end();) {
+        if (frame_no > it->second.queued_frame && (frame_no - it->second.queued_frame) > 600u) it = ai_pending.erase(it);
+        else ++it;
+      }
+    }
+    const uint32_t max_uploads = opt.ai.upload_budget ? opt.ai.upload_budget : 2u;
+    const uint64_t max_bytes = opt.ai.upload_bytes_budget ? opt.ai.upload_bytes_budget : (4ull << 20);
+    uint32_t uploaded = 0;
+    uint64_t bytes = 0;
+    while (uploaded < max_uploads && bytes < max_bytes) {
+      uint64_t out_key = 0;
+      uint32_t out_w = 0, out_h = 0;
+      std::vector<uint8_t> rgba;
+      if (!opt.ai.poll(opt.ai.user, opt.ai.mode, &out_key, &out_w, &out_h, &rgba)) break;
+      auto pit = ai_pending.find(out_key);
+      if (pit == ai_pending.end()) continue;
+      const AiPendingMeta meta = pit->second;
+      ai_pending.erase(pit);
+      if (out_w != meta.w * 4u || out_h != meta.h * 4u || rgba.size() != size_t(out_w) * out_h * 4u) continue;
+      if (out_w > max_tex_dim || out_h > max_tex_dim) continue;
+      TexEntry ae = make_texture(rgba.data(), out_w, out_h, nullptr, 1);
+      ae.amax = meta.amax;
+      ae.cls = meta.cls;
+      ae.psm = meta.psm;
+      ae.last_frame = frame_no;
+      ae.ai_upscaled = true;
+      ai_textures[out_key] = std::move(ae);
+      evict_ai_textures();
+      ++uploaded;
+      bytes += rgba.size();
+    }
+    if (uploaded > 0u) tex_memo_map.clear();
   }
   NgeTexKeyCache* texkey_cache = nullptr;                  // HD-RUNTIME: memo of the canonical keys (single-threaded, renderer thread)
   std::vector<std::unique_ptr<ReEntry>> re_pool;
@@ -1300,9 +1350,9 @@ struct GeRenderer::Impl {
     if (!t.level_blob_bytes[0] && t.content_hash) dedupe_seen = true;   // decoder dedupe on: never evict (it will not resend)
     it->second.last_frame = frame_no;
     b.entry = &it->second;
-    // Live real-time AI upscaling (Scout V2.1 / Worker V2): never active when an HD texture pack is loaded or texture is replaced.
+    // Live real-time AI upscaling (Scout V2.1 / Worker V2): strictly async swap-in, never active when an HD texture pack is loaded.
     const bool hd_pack_active = (opt.tier && opt.resolver) || it->second.replaced || it->second.hd_pending;
-    if (!hd_pack_active && opt.ai.mode != 0u && opt.ai.encode && it->second.tex &&
+    if (!hd_pack_active && opt.ai.mode != 0u && opt.ai.enqueue && it->second.tex &&
         it->second.w >= 8u && it->second.h >= 8u &&
         it->second.w <= opt.ai.max_dim && it->second.h <= opt.ai.max_dim &&
         uint64_t(it->second.w) * it->second.h <= opt.ai.max_pixels &&
@@ -1312,41 +1362,26 @@ struct GeRenderer::Impl {
       if (ai_it != ai_textures.end()) {
         ai_it->second.last_frame = frame_no;
         b.entry = &ai_it->second;
-      } else {
+      } else if (ai_pending.find(ai_key) == ai_pending.end() && ai_pending.size() < 64u && ai_enqueues_this_frame < 4u &&
+                 it->second.ai_src_rgba && !it->second.ai_src_rgba->empty()) {
         const uint64_t cur_hash = t.content_hash ? t.content_hash : key;
         auto& hist = ai_slot_hist[t.addr[0]];
-        if (hist.hash != 0u && hist.hash != cur_hash && frame_no >= hist.frame && (frame_no - hist.frame) <= 12u) {
+        const bool seen_recent = (cur_hash == hist.h0 || cur_hash == hist.h1);
+        if (!seen_recent && hist.h0 != 0u && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
           hist.stream_until = frame_no + 30u;
         }
         const bool is_streaming = (frame_no <= hist.stream_until);
-        hist.frame = frame_no;
-        hist.hash = cur_hash;
-        if (!is_streaming && (opt.ai.frame_budget == 0u || ai_jobs.size() < opt.ai.frame_budget)) {
-          TexEntry ae;
-          ae.w = it->second.w * 4u;
-          ae.h = it->second.h * 4u;
-          ae.levels = 1;
-          ae.amax = it->second.amax;
-          ae.cls = it->second.cls;
-          ae.psm = it->second.psm;
-          ae.last_frame = frame_no;
-          ae.ai_upscaled = true;
-          const wgpu::TextureDescriptor td{
-              .label = "PSP GE AI 4x texture",
-              .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopyDst,
-              .dimension = wgpu::TextureDimension::e2D,
-              .size = {ae.w, ae.h, 1},
-              .format = kColor,
-              .mipLevelCount = 1};
-          ae.tex = create_tex(&td);
-          ae.view = ae.tex.CreateView();
+        if (!seen_recent) { hist.h1 = hist.h0; hist.h0 = cur_hash; }
+        if (frame_no > hist.frame || hist.frame == 0u) hist.frame = frame_no;
+        if (!is_streaming) {
           const uint32_t bu = (twrap & 1u) ? 0u : 1u;
           const uint32_t bv = ((twrap >> 8u) & 1u) ? 0u : 1u;
-          ai_jobs.push_back(AiPendingJob{it->second.view, ae.view, it->second.ai_src_rgba,
-                                         it->second.w, it->second.h, psm_to_format_id(it->second.psm), bu, bv, opt.ai.mode, ai_opaque_draw ? 0 : -1});
-          auto ins = ai_textures.emplace(ai_key, std::move(ae)).first;
-          b.entry = &ins->second;
-          evict_ai_textures();
+          if (opt.ai.enqueue(opt.ai.user, ai_key, opt.ai.mode, it->second.ai_src_rgba->data(),
+                             it->second.w, it->second.h, psm_to_format_id(it->second.psm),
+                             bu, bv, ai_opaque_draw ? 0 : -1)) {
+            ai_pending.emplace(ai_key, AiPendingMeta{it->second.w, it->second.h, it->second.amax, it->second.cls, it->second.psm, frame_no});
+            ++ai_enqueues_this_frame;
+          }
         }
       }
     }
@@ -1506,8 +1541,9 @@ struct GeRenderer::Impl {
     verts.clear(); indices.clear(); ubo.clear(); ub_dedup.clear(); last_ub = UINT32_MAX; cmds.clear(); frame_temps.clear(); retired.clear();
     forget_old_copies();
     tex_memo_map.clear();
-    ai_jobs.clear();
+    ai_enqueues_this_frame = 0;
     if (ai_slot_hist.size() > 4096u) ai_slot_hist.clear();
+    drain_ai_completed();
     static const uint64_t predecode_audit=[] { const char* value=std::getenv("GECORE_PREDECODE_AUDIT");return value?std::strtoull(value,nullptr,10):UINT64_MAX;}();
     if(pre_&&f->field==predecode_audit) {
       GePreFrame fresh;ge_predecode(f,bytes,fresh);
@@ -2183,14 +2219,6 @@ struct GeRenderer::Impl {
     const auto te0 = std::chrono::steady_clock::now();
 #endif
     flush_texels(enc);   // first-use textures of this frame (staged during record)
-    if (!ai_jobs.empty() && opt.ai.encode && opt.ai.mode != 0u && !(opt.tier && opt.resolver)) {
-      for (const auto& job : ai_jobs) {
-        const uint8_t* rgba_ptr = (job.src_rgba && !job.src_rgba->empty()) ? job.src_rgba->data() : nullptr;
-        opt.ai.encode(opt.ai.user, enc, job.src_view, job.dst_view, rgba_ptr,
-                      job.w, job.h, job.format_id, job.border_u, job.border_v, job.mode, job.alpha_kind_override);
-      }
-    }
-    ai_jobs.clear();
     thud_.plan(opt.touch_hud, shown, cmds, verts, indices);
     look_.plan(opt.look, cmds);   // LOOK: the closing 2D run (glow composite + HUD) of a 3D frame goes to the look picture
     static const uint64_t geometry_audit=[] { const char* value=std::getenv("GECORE_GEOMETRY_AUDIT");return value?std::strtoull(value,nullptr,10):UINT64_MAX;}();
@@ -2592,14 +2620,14 @@ void GeRenderer::set_options(const GeRenderOptions& o) {
   const bool rescale = std::clamp(o.scale, 1u, 8u) != std::clamp(impl_->opt.scale, 1u, 8u);
   const bool retier = o.tier != impl_->opt.tier || o.resolver != impl_->opt.resolver || o.key_index != impl_->opt.key_index;
   const bool rekey = o.key_index != impl_->opt.key_index;
-  const bool ai_off = o.ai.mode == 0u && impl_->opt.ai.mode != 0u;
+  const bool ai_changed = o.ai.mode != impl_->opt.ai.mode || o.ai.enqueue != impl_->opt.ai.enqueue;
   if(o.text_runs!=impl_->opt.text_runs)impl_->text_images_.clear();
   if(!o.retain_translation_sources){impl_->source_snapshots_.clear();impl_->source_snapshot_bytes_=0;}
   impl_->opt = o;
   impl_->build_row_pipelines();   // FASTROWS: once, on the load path before the boot lock
   if (rescale) { impl_->kept.clear(); impl_->targets.clear(); impl_->depths.clear(); impl_->re_pool.clear(); }
   if (retier) { impl_->textures.clear(); impl_->ai_src_bytes = 0; impl_->clear_ai_cache_impl(); }
-  if (ai_off) impl_->clear_ai_cache_impl();
+  if (ai_changed) { impl_->ai_pending.clear(); if (o.ai.mode == 0u) impl_->clear_ai_cache_impl(); }
   if (rekey && impl_->texkey_cache) { nge_texkey_cache_free(impl_->texkey_cache); impl_->texkey_cache = nullptr; }
 }
 const GeRenderOptions& GeRenderer::options() const { return impl_->opt; }

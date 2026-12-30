@@ -474,10 +474,12 @@ struct GsHw::Impl {
   unsigned scale = 1, want_scale = 1; bool exact = false; unsigned tier = 0; GsTextureResolver resolver = nullptr; void* resolver_user = nullptr;
   GsAiUpscaler ai{};
   struct AiEntry { wgpu::Texture tex; wgpu::TextureView view; uint32_t w = 0, h = 0; uint64_t used = 0; int const_alpha = -1; bool half_alpha = false; };
-  struct AiSlotHist { uint64_t frame = 0, key = 0, stream_until = 0; };
+  struct AiPendingMeta { uint32_t w = 0, h = 0; int const_alpha = -1; bool half_alpha = false; uint64_t queued_frame = 0; };
+  struct AiSlotHist { uint64_t frame = 0, k0 = 0, k1 = 0, stream_until = 0; };
   std::unordered_map<uint64_t, AiEntry> aicache;
+  std::unordered_map<uint64_t, AiPendingMeta> ai_pending;
   std::unordered_map<uint64_t, AiSlotHist> ai_slot_hist;
-  uint32_t ai_frame_dispatches = 0;
+  uint32_t ai_enqueues_this_frame = 0;
   static uint32_t ps2_psm_to_format_id(uint8_t psm) {
     switch (psm) {
       case PSMCT32:
@@ -493,12 +495,54 @@ struct GsHw::Impl {
     }
   }
   void clear_ai_cache_impl() {
-    if (!aicache.empty() || !ai_slot_hist.empty()) {
+    if (!aicache.empty() || !ai_pending.empty() || !ai_slot_hist.empty()) {
       aicache.clear();
+      ai_pending.clear();
       ai_slot_hist.clear();
       upload_selections.next_frame();
       bg1_clear();
     }
+    if (ai.cancel) ai.cancel(ai.user);
+  }
+  void drain_ai_completed() {
+    if (ai.mode == 0u || !ai.poll || pre_on || (resolver != nullptr && tier > 0u) || exact) return;
+    if (!ai_pending.empty() && (frame_no % 60u) == 0u) {
+      for (auto it = ai_pending.begin(); it != ai_pending.end();) {
+        if (frame_no > it->second.queued_frame && (frame_no - it->second.queued_frame) > 600u) it = ai_pending.erase(it);
+        else ++it;
+      }
+    }
+    const uint32_t max_uploads = ai.upload_budget ? ai.upload_budget : 2u;
+    const uint64_t max_bytes = ai.upload_bytes_budget ? ai.upload_bytes_budget : (4ull << 20);
+    uint32_t uploaded = 0;
+    uint64_t bytes = 0;
+    while (uploaded < max_uploads && bytes < max_bytes) {
+      uint64_t out_key = 0;
+      uint32_t out_w = 0, out_h = 0;
+      std::vector<uint8_t> rgba;
+      if (!ai.poll(ai.user, ai.mode, &out_key, &out_w, &out_h, &rgba)) break;
+      auto pit = ai_pending.find(out_key);
+      if (pit == ai_pending.end()) continue;
+      const AiPendingMeta meta = pit->second;
+      ai_pending.erase(pit);
+      if (out_w != meta.w * 4u || out_h != meta.h * 4u || rgba.size() != size_t(out_w) * out_h * 4u) continue;
+      if (out_w > max_dim || out_h > max_dim) continue;
+      AiEntry ae;
+      ae.w = out_w;
+      ae.h = out_h;
+      ae.used = frame_no;
+      ae.const_alpha = meta.const_alpha;
+      ae.half_alpha = meta.half_alpha;
+      ae.tex = texture(ae.w, ae.h, wgpu::TextureFormat::RGBA8Unorm,
+                       wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
+                       "gscore AI 4x texture");
+      ae.view = ae.tex.CreateView();
+      upload_texture(ae.tex, rgba.data(), ae.w, ae.h, 4);
+      aicache[out_key] = std::move(ae);
+      ++uploaded;
+      bytes += rgba.size();
+    }
+    if (uploaded > 0u) upload_selections.next_frame();
   }
   uint32_t max_dim = 8192;
 
@@ -2143,73 +2187,13 @@ struct GsHw::Impl {
         it = tcache.emplace(k, e).first; st.tex_cpu_decodes++;
       } else st.tex_cache_hits++;
       it->second.used = frame_no;
-      // Live real-time AI upscaling (Scout V2.1 / Worker V2): never active when an HD texture pack is loaded or in exact oracle mode.
+      // Live real-time AI upscaling (Scout V2.1 / Worker V2): strictly async swap-in, ZERO end_pass() or inline compute!
       const bool hd_pack_active = pre_on || (resolver != nullptr && tier > 0u);
-      if (!hd_pack_active && !exact && ai.mode != 0u && ai.encode &&
+      if (!hd_pack_active && !exact && ai.mode != 0u && ai.enqueue &&
           w >= 8u && h >= 8u && w <= ai.max_dim && h <= ai.max_dim &&
           uint64_t(w) * h <= ai.max_pixels && w * 4u <= max_dim && h * 4u <= max_dim) {
         const uint64_t ak = mix64(k, (uint64_t(ai.mode) | (ai_opaque_draw ? (1ull << 8) : 0ull)) ^ 0xA1B2C3D4ull);
         auto ait = aicache.find(ak);
-        if (ait == aicache.end()) {
-          const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
-          auto& hist = ai_slot_hist[slot_id];
-          if (hist.key != 0u && hist.key != k && frame_no >= hist.frame && (frame_no - hist.frame) <= 12u) {
-            hist.stream_until = frame_no + 30u;
-          }
-          const bool is_streaming = (frame_no <= hist.stream_until);
-          hist.frame = frame_no;
-          hist.key = k;
-          if (!is_streaming && (ai.frame_budget == 0u || ai_frame_dispatches < ai.frame_budget)) {
-            if (decoded_px.empty()) decode_upload_tex(decode, ta, &decoded_px);
-            const int amin = it->second.min_alpha;
-            const int amax = it->second.max_alpha;
-            const bool const_a = (amin == amax);
-            const bool half_a = (!const_a && amax <= 128);
-            auto ai_in = std::make_shared<std::vector<uint8_t>>(size_t(w) * h * 4u);
-            uint8_t* dstp = ai_in->data();
-            for (size_t i = 0; i < size_t(w) * h; ++i) {
-              const uint32_t v = decoded_px[i];
-              const uint32_t a8 = (v >> 24) & 255u;
-              dstp[i * 4u + 0u] = uint8_t(v & 255u);
-              dstp[i * 4u + 1u] = uint8_t((v >> 8) & 255u);
-              dstp[i * 4u + 2u] = uint8_t((v >> 16) & 255u);
-              dstp[i * 4u + 3u] = const_a ? 255u : (half_a ? uint8_t(std::min<uint32_t>(255u, (a8 * 255u + 64u) / 128u)) : uint8_t(a8));
-            }
-            wgpu::Texture src_tex = texture(w, h, wgpu::TextureFormat::RGBA8Unorm,
-                                            wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
-                                            "gscore AI 1x src");
-            wgpu::TextureView src_view = src_tex.CreateView();
-            upload_texture(src_tex, ai_in->data(), w, h, 4);
-            AiEntry ae;
-            ae.w = w * 4u;
-            ae.h = h * 4u;
-            ae.used = frame_no;
-            ae.const_alpha = const_a ? amin : -1;
-            ae.half_alpha = half_a;
-            ae.tex = texture(ae.w, ae.h, wgpu::TextureFormat::RGBA8Unorm,
-                             wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopyDst,
-                             "gscore AI 4x texture");
-            ae.view = ae.tex.CreateView();
-            end_pass();
-            const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
-            const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
-            const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
-            const int32_t ak_ov = ai_opaque_draw ? 0 : -1;
-            if (sub_rec) {
-              auto fn = ai.encode;
-              void* usr = ai.user;
-              const uint8_t mode_v = ai.mode;
-              wgpu::TextureView dst_v = ae.view;
-              sub_r.fn([fn, usr, src_tex, src_view, dst_v, ai_in, w, h, fmt_id, bu, bv, mode_v, ak_ov](SubCtx& ctx, SubPacket&) {
-                fn(usr, ctx.encoder(), src_view, dst_v, ai_in->data(), w, h, fmt_id, bu, bv, mode_v, ak_ov);
-              });
-            } else {
-              ai.encode(ai.user, enc.e, src_view, ae.view, ai_in->data(), w, h, fmt_id, bu, bv, ai.mode, ak_ov);
-            }
-            ai_frame_dispatches++;
-            ait = aicache.emplace(ak, std::move(ae)).first;
-          }
-        }
         if (ait != aicache.end()) {
           ait->second.used = frame_no;
           out->mode = 3;
@@ -2245,6 +2229,44 @@ struct GsHw::Impl {
             out->tint_a[3] *= (128.0f / 255.0f);
           }
           return remember_upload();
+        }
+        // Cache miss: draw 1x original immediately and enqueue asynchronously to background AI worker.
+        const uint32_t max_enq = decoded_px.empty() ? 2u : 4u;
+        if (ai_pending.find(ak) == ai_pending.end() && ai_pending.size() < 64u && ai_enqueues_this_frame < max_enq) {
+          const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
+          auto& hist = ai_slot_hist[slot_id];
+          const bool seen_recent = (k == hist.k0 || k == hist.k1);
+          if (!seen_recent && hist.k0 != 0u && frame_no > hist.frame && (frame_no - hist.frame) <= 12u) {
+            hist.stream_until = frame_no + 30u;
+          }
+          const bool is_streaming = (frame_no <= hist.stream_until);
+          if (!seen_recent) { hist.k1 = hist.k0; hist.k0 = k; }
+          if (frame_no > hist.frame || hist.frame == 0u) hist.frame = frame_no;
+          if (!is_streaming) {
+            if (decoded_px.empty()) decode_upload_tex(decode, ta, &decoded_px);
+            const int amin = it->second.min_alpha;
+            const int amax = it->second.max_alpha;
+            const bool const_a = (amin == amax);
+            const bool half_a = (!const_a && amax <= 128);
+            std::vector<uint8_t> ai_in(size_t(w) * h * 4u);
+            uint8_t* dstp = ai_in.data();
+            for (size_t i = 0; i < size_t(w) * h; ++i) {
+              const uint32_t v = decoded_px[i];
+              const uint32_t a8 = (v >> 24) & 255u;
+              dstp[i * 4u + 0u] = uint8_t(v & 255u);
+              dstp[i * 4u + 1u] = uint8_t((v >> 8) & 255u);
+              dstp[i * 4u + 2u] = uint8_t((v >> 16) & 255u);
+              dstp[i * 4u + 3u] = const_a ? 255u : (half_a ? uint8_t(std::min<uint32_t>(255u, (a8 * 255u + 64u) / 128u)) : uint8_t(a8));
+            }
+            const uint32_t fmt_id = ps2_psm_to_format_id(t.psm);
+            const uint32_t bu = (texcl.wms == 0) ? 1u : 0u;
+            const uint32_t bv = (texcl.wmt == 0) ? 1u : 0u;
+            const int32_t ak_ov = ai_opaque_draw ? 0 : -1;
+            if (ai.enqueue(ai.user, ak, ai.mode, ai_in.data(), w, h, fmt_id, bu, bv, ak_ov)) {
+              ai_pending.emplace(ak, AiPendingMeta{w, h, const_a ? amin : -1, half_a, frame_no});
+              ++ai_enqueues_this_frame;
+            }
+          }
         }
       }
       out->mode = 2; out->f = it->second.view; out->tfmt = 0; out->tscale = 1.0f; out->rt = nullptr; out->max_alpha = it->second.max_alpha; out->min_alpha = it->second.min_alpha; out->te = &it->second;
@@ -4466,12 +4488,13 @@ struct U { o: vec2<i32>, s: i32, pad: i32 };
       std::fprintf(stderr, "[gscore] a frame arrived before the core was told a stencil rule (GsRenderOptions::stencil_rule): the frame is not drawn\n");
       cs.invalid_frames++; return false;
     }
-    cs.frames++; frame_no++; hd_bytes_frame = 0; ai_frame_dispatches = 0; cur_hidden = (f->flags & NGS_FRAME_HIDDEN) != 0; cur_seq = f->frame_seq; dbg_field = f->field; dbg_ord = 0;
+    cs.frames++; frame_no++; hd_bytes_frame = 0; ai_enqueues_this_frame = 0; cur_hidden = (f->flags & NGS_FRAME_HIDDEN) != 0; cur_seq = f->frame_seq; dbg_field = f->field; dbg_ord = 0;
     cur_f = f;
     date_prescan(*f);
     snapshot_prescan(*f);
     if (!sub_on) inst.ProcessEvents();   // async pipeline callbacks (AllowProcessEvents) when no host loop pumps the instance (2.1: with kGs21SubmitThread the submit thread does, after every submit)
     hd_drain();
+    drain_ai_completed();
     if (want_scale != scale) { drop_all_targets(); scale = want_scale; }
     evict();
     gp.begin_frame(enc, frame_no);
@@ -4591,24 +4614,31 @@ struct U { o: vec2<i32>, s: i32, pad: i32 };
       for (auto it = hdcache.begin(); it != hdcache.end();) { if (it->second.used < cut) { tpool_give(it->second); it = hdcache.erase(it); } else ++it; }
     }
     if (!aicache.empty()) {
+#if defined(__ANDROID__)
+      static constexpr uint64_t kAiBytesBudget = 128ull << 20;
+      static constexpr size_t kAiMaxCount = 256u;
+#else
       static constexpr uint64_t kAiBytesBudget = 256ull << 20;
+      static constexpr size_t kAiMaxCount = 384u;
+#endif
       uint64_t abytes = 0;
       for (auto it = aicache.begin(); it != aicache.end();) {
         if (frame_no - it->second.used > 300u) it = aicache.erase(it);
         else { abytes += uint64_t(it->second.w) * it->second.h * 4u; ++it; }
       }
-      if (abytes > kAiBytesBudget || aicache.size() > 384u) {
+      if (abytes > kAiBytesBudget || aicache.size() > kAiMaxCount) {
         std::vector<std::pair<uint64_t, uint64_t>> byage;
         byage.reserve(aicache.size());
         for (const auto& kv : aicache) if (kv.second.used != frame_no) byage.emplace_back(kv.second.used, kv.first);
         std::sort(byage.begin(), byage.end());
         for (const auto& a : byage) {
-          if (abytes <= kAiBytesBudget && aicache.size() <= 320u) break;
+          if (abytes <= kAiBytesBudget && aicache.size() <= kAiMaxCount * 3u / 4u) break;
           auto it = aicache.find(a.second);
           if (it != aicache.end()) { abytes -= uint64_t(it->second.w) * it->second.h * 4u; aicache.erase(it); }
         }
       }
     }
+    if (ai_slot_hist.size() > 4096u) ai_slot_hist.clear();
     if (tpool_on && frame_no % 600u == 0u) { uint64_t made, ready = 0; { std::lock_guard<std::mutex> lk(tpool->m); made = tpool->made; for (auto& kv : tpool->ready) ready += kv.second.size(); }
       std::fprintf(stderr, "[gscore] texture stock: %llu taken, %llu not in stock (made by the renderer thread), %llu given back by the caches, %llu made by the submit thread, %llu ready, HD textures that waited a frame %llu\n",
         (unsigned long long)tpool_hits, (unsigned long long)tpool_misses, (unsigned long long)tpool_recycled, (unsigned long long)made, (unsigned long long)ready, (unsigned long long)tpool_hd_waited);
@@ -4620,9 +4650,10 @@ GsHw::GsHw(wgpu::Device d, wgpu::Queue q, uint32_t gs21) : I(std::make_unique<Im
 void GsHw::set_depth_blur(bool on) { I->fog_draw = on; }
 void GsHw::set_perf_options(uint32_t bits) { I->set_perf(bits); }
 void GsHw::set_ai(const GsAiUpscaler& ai) {
-  const bool mode_changed = (ai.mode != I->ai.mode || ai.encode != I->ai.encode);
+  const bool mode_changed = (ai.mode != I->ai.mode || ai.enqueue != I->ai.enqueue || ai.poll != I->ai.poll);
   I->ai = ai;
   if (mode_changed) {
+    I->ai_pending.clear();
     if (ai.mode == 0u) I->clear_ai_cache_impl();
     else { I->upload_selections.next_frame(); I->bg1_clear(); }
   }
