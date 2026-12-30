@@ -474,7 +474,7 @@ struct GsHw::Impl {
   unsigned scale = 1, want_scale = 1; bool exact = false; unsigned tier = 0; GsTextureResolver resolver = nullptr; void* resolver_user = nullptr;
   GsAiUpscaler ai{};
   struct AiEntry { wgpu::Texture tex; wgpu::TextureView view; uint32_t w = 0, h = 0; uint64_t used = 0; int const_alpha = -1; bool half_alpha = false; };
-  struct AiSlotHist { uint64_t frame = 0, key = 0; };
+  struct AiSlotHist { uint64_t frame = 0, key = 0, stream_until = 0; };
   std::unordered_map<uint64_t, AiEntry> aicache;
   std::unordered_map<uint64_t, AiSlotHist> ai_slot_hist;
   uint32_t ai_frame_dispatches = 0;
@@ -2153,7 +2153,10 @@ struct GsHw::Impl {
         if (ait == aicache.end()) {
           const uint64_t slot_id = uint64_t(t.tbp0_block) | (uint64_t(t.psm) << 24) | (uint64_t(w) << 32) | (uint64_t(h) << 48);
           auto& hist = ai_slot_hist[slot_id];
-          const bool is_streaming = hist.key != 0u && hist.key != k && frame_no >= hist.frame && (frame_no - hist.frame) <= 8u;
+          if (hist.key != 0u && hist.key != k && frame_no >= hist.frame && (frame_no - hist.frame) <= 12u) {
+            hist.stream_until = frame_no + 30u;
+          }
+          const bool is_streaming = (frame_no <= hist.stream_until);
           hist.frame = frame_no;
           hist.key = k;
           if (!is_streaming && (ai.frame_budget == 0u || ai_frame_dispatches < ai.frame_budget)) {

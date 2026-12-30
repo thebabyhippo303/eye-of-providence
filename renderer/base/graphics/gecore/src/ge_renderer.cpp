@@ -413,7 +413,7 @@ struct GeRenderer::Impl {
     uint8_t mode = 0;
     int32_t alpha_kind_override = -1;
   };
-  struct AiSlotHist { uint64_t frame = 0, hash = 0; };
+  struct AiSlotHist { uint64_t frame = 0, hash = 0, stream_until = 0; };
   std::unordered_map<uint64_t, TexEntry> ai_textures;
   std::vector<AiPendingJob> ai_jobs;
   std::unordered_map<uint32_t, AiSlotHist> ai_slot_hist;
@@ -1315,7 +1315,10 @@ struct GeRenderer::Impl {
       } else {
         const uint64_t cur_hash = t.content_hash ? t.content_hash : key;
         auto& hist = ai_slot_hist[t.addr[0]];
-        const bool is_streaming = hist.hash != 0u && hist.hash != cur_hash && frame_no >= hist.frame && (frame_no - hist.frame) <= 8u;
+        if (hist.hash != 0u && hist.hash != cur_hash && frame_no >= hist.frame && (frame_no - hist.frame) <= 12u) {
+          hist.stream_until = frame_no + 30u;
+        }
+        const bool is_streaming = (frame_no <= hist.stream_until);
         hist.frame = frame_no;
         hist.hash = cur_hash;
         if (!is_streaming && (opt.ai.frame_budget == 0u || ai_jobs.size() < opt.ai.frame_budget)) {
