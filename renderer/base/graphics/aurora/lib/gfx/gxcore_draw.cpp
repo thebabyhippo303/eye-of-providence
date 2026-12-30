@@ -765,7 +765,8 @@ struct TextureSlotKey {
   }
 };
 absl::flat_hash_map<TextureSlotKey, std::deque<TextureKey>> g_textureSlots;
-absl::flat_hash_map<TextureSlotKey, uint64_t> g_aiSlotFrame;
+struct AiSlotSeen { uint64_t frame = 0; uint64_t content_hash = 0; };
+absl::flat_hash_map<TextureSlotKey, AiSlotSeen> g_aiSlotFrame;
 // Budget: originals are small (64 MB is plenty); an upscaled pack needs far more (a 4x 512x512 texture is 16 MB),
 // otherwise HD textures evict each other every frame and re-load endlessly. GC_TEX_BUDGET_MB overrides the pack budget.
 uint64_t texture_cache_byte_limit();
@@ -4446,20 +4447,24 @@ static bool record_one_plan(const core::DrawPlan& plan) {
   // flows through TEV alpha combiners into final prev.a (the only alpha PE alpha-compare and blending read).
   // When raw texel alpha never reaches PE (opaque draw, fade-in via RASA/KONSTA alpha, or TEXA routed only to
   // TEV color_in for specular/ink/env-map masking), pass ak_override=0 so matte A<=1 artwork is never blackened.
-  const auto texmap_ak_override = [&](uint32_t target_tm) -> int32_t {
+  const auto texmap_ak_override = [&](uint32_t target_tm, bool want_intensity_as_alpha = false) -> int32_t {
     if (!pe_reads_src_alpha) return 0;
     const auto& sh = plan.pipeline.shader;
     if (sh.tev_valid == 0u) return -1;
     const uint32_t nstages = std::min<uint32_t>(sh.num_tev_stages, core::kMaxTevStages);
-    uint8_t carry_a = 0u;  // bits 0..3: prev.a, c0.a, c1.a, c2.a carry raw alpha from target_tm
+    uint8_t carry_a = 0u;  // bits 0..3: prev.a, c0.a, c1.a, c2.a carry true alpha from target_tm
     for (uint32_t s = 0u; s < nstages; ++s) {
       const auto& st = sh.tev_stages[s];
       const bool samples_t =
           (st.tevorders_enable != 0u) && (target_tm == 0xFFu || st.tevorders_texmap == target_tm);
-      const bool swap_a_is_raw_a = (st.tex_swap[3] & 3u) == 3u;
+      // Standard textures store alpha in channel 3; Dual-IA8 pairs store RGBA as (rg.a, rg.r, ba.a, ba.r),
+      // so true RGBA alpha is the BA partner's intensity (channels 0..2), never channel 3 (Blue).
+      const bool swap_a_matches = want_intensity_as_alpha
+          ? ((st.tex_swap[3] & 3u) < 3u)
+          : ((st.tex_swap[3] & 3u) == 3u);
       const bool reads_tex_a =
           (st.ac_a == 4u || st.ac_b == 4u || st.ac_c == 4u || st.ac_d == 4u);
-      bool out_carries = samples_t && swap_a_is_raw_a && reads_tex_a;
+      bool out_carries = samples_t && swap_a_matches && reads_tex_a;
       if (!out_carries) {
         for (uint8_t asel : {st.ac_a, st.ac_b, st.ac_c, st.ac_d}) {
           if (asel < 4u && (carry_a & (1u << asel)) != 0u) {
@@ -4670,10 +4675,11 @@ static bool record_one_plan(const core::DrawPlan& plan) {
         bool is_streaming_fmv = false;
         if (width >= 8u && height >= 8u) {
           if (g_aiSlotFrame.size() > 65536u) g_aiSlotFrame.clear();
-          auto [sfit, inserted] = g_aiSlotFrame.emplace(ai_skey, ai_cur_f);
+          auto [sfit, inserted] = g_aiSlotFrame.emplace(ai_skey, AiSlotSeen{ai_cur_f, content_hash});
           if (!inserted) {
-            is_streaming_fmv = (ai_cur_f > sfit->second && (ai_cur_f - sfit->second) <= 8u);
-            sfit->second = ai_cur_f;
+            is_streaming_fmv = (content_hash != sfit->second.content_hash &&
+                                ai_cur_f > sfit->second.frame && (ai_cur_f - sfit->second.frame) <= 8u);
+            sfit->second = AiSlotSeen{ai_cur_f, content_hash};
           }
         }
         const bool want_ai = cur_ai != ai_upscale::AiMode::Off && g_texturePack.files.empty() &&
@@ -4808,8 +4814,8 @@ static bool record_one_plan(const core::DrawPlan& plan) {
     for (uint32_t rest = plan.texmap_mask & 0xFFu; rest != 0u; rest &= rest - 1u) {
       const auto t = static_cast<uint32_t>(std::countr_zero(rest));
       if (dual_partner[t] >= 0) {
-        const uint32_t p = uint32_t(dual_partner[t]);
-        slot_ak_ov[t] = (texmap_ak_override(t) == 0 && texmap_ak_override(p) == 0) ? 0 : -1;
+        const uint32_t ba_tm = dual_is_rg[t] ? uint32_t(dual_partner[t]) : t;
+        slot_ak_ov[t] = texmap_ak_override(ba_tm, /*want_intensity_as_alpha=*/true);
       } else {
         slot_ak_ov[t] = texmap_ak_override(t);
       }
