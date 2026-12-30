@@ -1047,11 +1047,11 @@ bool initialize(AuroraBackend auroraBackend) {
   {
     // 2.1 (SLUS21678 only, 2026-11-13): Dawn lists an experimental feature (FramebufferFetch, asked for below for that game on a device
     // without dual-source blending) only on an adapter that was asked for with allow_unsafe_apis. The device has always had that toggle;
-    // Enable allow_unsafe_apis on adapter request too so Dawn Vulkan Compatibility mode exposes
-    // ShaderF16 on desktop GPUs (matching RequestDevice toggles) as well as BT3 fetch.
-    static const char* const kAdapterToggles[] = {"allow_unsafe_apis"};
+    // Enable allow_unsafe_apis and vulkan_enable_f16_on_nvidia on adapter request too so Dawn Vulkan
+    // exposes ShaderF16 on NVIDIA GPUs (crbug.com/42251215) as well as BT3 fetch.
+    static const char* const kAdapterToggles[] = {"allow_unsafe_apis", "vulkan_enable_f16_on_nvidia"};
     wgpu::DawnTogglesDescriptor adapterToggles;
-    adapterToggles.enabledToggleCount = 1;
+    adapterToggles.enabledToggleCount = 2;
     adapterToggles.enabledToggles = kAdapterToggles;
     const wgpu::RequestAdapterOptions options{
         .nextInChain = &adapterToggles,
@@ -1299,6 +1299,8 @@ bool initialize(AuroraBackend auroraBackend) {
         // AOT: Vulkan sets cull / depth / stencil / topology as dynamic state (VK_EXT_extended_dynamic_state). The Nimbus
         // render state features need it; other backends ignore it.
         "vulkan_use_extended_dynamic_state",
+        // Enable native FP16 shader math on NVIDIA Vulkan GPUs for live AI upscaling (crbug.com/42251215).
+        "vulkan_enable_f16_on_nvidia",
     };
     constexpr std::array disableToggles{
         "timestamp_quantization",
