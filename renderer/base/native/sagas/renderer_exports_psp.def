@@ -23,6 +23,7 @@ EXPORTS
   sagas_gx_graphics_present
   sagas_gx_graphics_set_hotkey
   sagas_gx_graphics_set_input
+  sagas_gx_pad_rumble
   sagas_gx_graphics_content_aspect
   sagas_gx_host_stats
   sagas_gx_loading_progress

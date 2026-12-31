@@ -64,6 +64,10 @@
 namespace nimbus::sagas {
 // Master volume 0..100 applied to every audio stream of the game; set by the Audio page.
 inline std::atomic<int> g_audio_volume{100};
+// Controller & device rumble settings applied by gc_rumble_tick() and ps2_rumble_tick(); set by Controls page.
+inline std::atomic<int> g_rumble_enabled{1};
+inline std::atomic<int> g_rumble_strength{100};
+inline std::atomic<int> g_rumble_device{0};
 
 struct Settings {
  std::map<std::string,std::string> values;std::string path;
@@ -129,7 +133,7 @@ struct SettingsMenu {
   if(env_pack_linked()&&settings.get("texture_pack",1)==0&&settings.get("texture_pack_user_off",0)==0)settings.set("texture_pack",1);
   load_save_choice();
   providence_menu_init(*this);
-  controls->speed=fixed_game_speed?1.0:settings.get("speed",100)/100.0;apply_volume();
+  controls->speed=fixed_game_speed?1.0:settings.get("speed",100)/100.0;apply_volume();apply_rumble();
   // SAGAS_SPEED=<percent> (0 = unlimited): benchmark override for this run only, not saved.
   if(const char* e=std::getenv("SAGAS_SPEED");e&&!fixed_game_speed)controls->speed=std::max(0,std::atoi(e))/100.0;apply_textures();apply_ai_mode();apply_aspect();apply_frame_rate();controls->cheats_enabled=settings.get("cheats_enabled",0);
   // SAGAS_MENU_OPEN=<page 0-9, the numbers of page_listed>: start with the menu open (screenshots/tests).
@@ -811,6 +815,11 @@ struct SettingsMenu {
 
  // ---- AUDIO ---------------------------------------------------------------------------------------------------------------------
  void apply_volume(){g_audio_volume.store(settings.get("audio_mute",0)?0:std::clamp(settings.get("audio_volume",100),0,100));}
+ void apply_rumble(){
+  g_rumble_enabled.store(settings.get("rumble",1)?1:0,std::memory_order_relaxed);
+  g_rumble_strength.store(std::clamp(settings.get("rumble_strength",100),0,100),std::memory_order_relaxed);
+  g_rumble_device.store(settings.get("rumble_device",0)?1:0,std::memory_order_relaxed);
+ }
  void page_audio(){
   using namespace nui;
   head("SOUND");
@@ -1224,6 +1233,16 @@ struct SettingsMenu {
     if(cur<0){if(ctl_port==0){PADClearPort(0);PADSetKeyboardActive(0,true);settings.set("pad1:device","keyboard");}else{PADClearPort(ctl_port);settings.set("pad"+std::to_string(ctl_port+1)+":device","none");}}
     else{const char* n=PADGetNameForControllerIndex(u32(cur));PADSetPortForIndex(u32(cur),u32(ctl_port));if(ctl_port==0)PADSetKeyboardActive(0,false);settings.set("pad"+std::to_string(ctl_port+1)+":device",n?n:"controller");}}}
   if(PADCount()==0)note("No controller is connected. Plug one in (Xbox, PlayStation, Switch and most others work); it appears here.");
+  if(s==input::System::GC||s==input::System::PS2){
+   head("RUMBLE");
+   if(check("Rumble","rumble",1,"Controller and handheld vibration when the game requests rumble",kIcPad))apply_rumble();
+   if(settings.get("rumble",1)){
+    if(slider("Rumble strength","rumble_strength",10,100,100,"%d%%","Strength of controller and handheld vibration",kIcPad,10))apply_rumble();
+#if defined(__ANDROID__)
+    if(check("Use device vibration","rumble_device",0,"Route player 1 rumble to the handheld or phone motor instead of the gamepad driver",kIcPad))apply_rumble();
+#endif
+   }
+  }
   if(index<0&&!keyboard){note("This port has no controller.");return;}
   head("STICKS");
   draw_live_stick_monitor(u32(ctl_port),s);

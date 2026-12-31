@@ -36,8 +36,8 @@ struct GameController {
   uint16_t m_pid = 0;
   std::array<PADButtonMapping, PAD_BUTTON_COUNT> m_buttonMapping{};
   std::array<PADAxisMapping, PAD_AXIS_COUNT> m_axisMapping{};
-  uint16_t m_rumbleIntensityLow = 32767;
-  uint16_t m_rumbleIntensityHigh = 32767;
+  uint16_t m_rumbleIntensityLow = 65535;
+  uint16_t m_rumbleIntensityHigh = 65535;
   bool m_forceDeviceRumble = false;
   bool m_mappingLoaded = false;
   bool m_trigInitDone[2] = {false, false};
@@ -62,7 +62,7 @@ void set_player_index(Uint32 instance, Sint32 index) noexcept;
 std::string controller_name(Uint32 instance) noexcept;
 bool is_gamecube(Uint32 instance) noexcept;
 bool controller_has_rumble(Uint32 instance) noexcept;
-void controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
+bool controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
                        uint16_t duration_ms) noexcept;
 void get_device_rumble_intensity(uint16_t* low_freq_intensity, uint16_t* high_freq_intensity) noexcept;
 void set_device_rumble_intensity(uint16_t low_freq_intensity, uint16_t high_freq_intensity) noexcept;

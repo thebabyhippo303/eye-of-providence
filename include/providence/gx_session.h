@@ -136,6 +136,7 @@ void sagas_gx_ram_tracker(void* g, const NimbusRamTracker* t);
 SagasControls* sagas_gx_graphics_controls(void* opaque);              /* owned by the renderer; the host polls it */
 unsigned sagas_gx_graphics_controls_size(void);                       /* sizeof(SagasControls) in the library */
 void sagas_gx_graphics_set_input(void* opaque, SagasLiveInput callback);
+void sagas_gx_pad_rumble(void* opaque, int port, unsigned cmd);       /* port 0..3; cmd: 0=stop, 1=rumble, 2=stop-hard */
 void sagas_gx_graphics_set_hotkey(void* opaque, SagasHotkeyCallback callback, void* user);
 void sagas_gx_graphics_content_aspect(void* opaque, unsigned width, unsigned height);
 void sagas_gx_graphics_frame_count(void* opaque, unsigned long long count);

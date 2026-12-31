@@ -9,7 +9,7 @@
 #include "ps2_graphics.hpp"
 #include "../../include/nimbus/present_schedule.hpp"   // 2.4: scheduled present on Android
 #include "psp_scale_menu.h"   // 2.4 post-harvest: the Bug-38 Mali adapter rule, shared with PSP (no copy)
-namespace aurora::input { int pad_motor_levels(std::uint32_t player, std::uint32_t big, bool small_on) noexcept; }   // aurora/lib/compat/pad/pad.cpp (declared here: input.hpp needs include paths this target does not have)
+namespace aurora::input { int pad_motor_levels(std::uint32_t player, std::uint32_t big, bool small_on, std::uint32_t strength_pct, bool force_device) noexcept; }   // aurora/lib/compat/pad/pad.cpp (declared here: input.hpp needs include paths this target does not have)
 #define NIMBUS_PS2_JOB_ALT ,::nimbus::sagas::Ps2FrameJob
 #define NIMBUS_PS2_MARKER_FIELD std::shared_ptr<::nimbus::sagas::Ps2Frame> ps2{};
 #define NIMBUS_PS2_LIVE_MEMBERS \
@@ -18,14 +18,21 @@ namespace aurora::input { int pad_motor_levels(std::uint32_t player, std::uint32
      last sent. ps2_rumble_tick (renderer thread, every present and every idle turn) sends a change through the GameCube pad path's own rules \
      (aurora::input::pad_motor_levels beside PADControlMotor). While the in-game menu is open or the game is paused the motors are off, and \
      come back with the game. */ \
-  std::atomic<std::uint32_t> ps2_rumble_want[2]{}; std::uint32_t ps2_rumble_sent[2] = {0, 0}; \
-  void ps2_rumble_tick() { \
-    const bool off = menu.open || controls.paused; \
+  std::atomic<std::uint32_t> ps2_rumble_want[2]{}; std::uint32_t ps2_rumble_sent[2] = {0, 0}; std::uint32_t ps2_rumble_strength[2] = {100, 100}; bool ps2_rumble_dev[2] = {false, false}; int ps2_rumble_backend[2] = {0, 0}; std::chrono::steady_clock::time_point ps2_rumble_at[2]{}; \
+  void ps2_rumble_tick(bool force_stop = false) { \
+    const bool enabled = !force_stop && !menu.open && !controls.paused && ::nimbus::sagas::g_rumble_enabled.load(std::memory_order_relaxed) != 0; \
+    const std::uint32_t strength = enabled ? std::uint32_t(std::clamp(::nimbus::sagas::g_rumble_strength.load(std::memory_order_relaxed), 0, 100)) : 0u; \
+    const bool force_dev = ::nimbus::sagas::g_rumble_device.load(std::memory_order_relaxed) != 0; \
+    const auto now = std::chrono::steady_clock::now(); \
     for (std::uint32_t port = 0; port < 2; ++port) { \
-      const std::uint32_t want = off ? 0u : ps2_rumble_want[port].load(std::memory_order_relaxed); \
-      if (want == ps2_rumble_sent[port]) continue; \
-      ps2_rumble_sent[port] = want; const int sent = aurora::input::pad_motor_levels(port, want & 0xffu, (want >> 8) != 0); \
-      if (const char* e = NIMBUS_DEVENV("NIMBUS_PS2_RUMBLE_LOG"); e && e[0] == '1') std::fprintf(stderr, "[ps2-rumble] port %u big %u small %u -> %s%s\n", port, want & 0xffu, want >> 8, sent == 2 ? "the device's motor" : sent == 1 ? "the controller" : "no controller with motors", off ? " (menu / pause: off)" : ""); \
+      const std::uint32_t want = (enabled && strength > 0u) ? ps2_rumble_want[port].load(std::memory_order_relaxed) : 0u; \
+      const auto refresh_ms = (ps2_rumble_backend[port] == 2) ? std::chrono::milliseconds(20000) : std::chrono::milliseconds(1000); \
+      const bool keepalive = want != 0u && ps2_rumble_sent[port] != 0u && (now - ps2_rumble_at[port]) >= refresh_ms; \
+      if (want == ps2_rumble_sent[port] && strength == ps2_rumble_strength[port] && force_dev == ps2_rumble_dev[port] && !keepalive) continue; \
+      ps2_rumble_sent[port] = want; ps2_rumble_strength[port] = strength; ps2_rumble_dev[port] = force_dev; ps2_rumble_at[port] = now; \
+      const int sent = aurora::input::pad_motor_levels(port, want & 0xffu, (want >> 8) != 0, strength, force_dev); \
+      ps2_rumble_backend[port] = want != 0u ? sent : 0; \
+      if (const char* e = NIMBUS_DEVENV("NIMBUS_PS2_RUMBLE_LOG"); e && e[0] == '1') std::fprintf(stderr, "[ps2-rumble] port %u big %u small %u str %u%% -> %s%s\n", port, want & 0xffu, want >> 8, strength, sent == 2 ? "the device's motor" : sent == 1 ? "the controller" : "no controller with motors", !enabled ? " (off/menu/pause)" : ""); \
     } } \
   std::atomic<NimbusPs2GfxTextureResolver> ps2_resolver{nullptr}; std::atomic<void*> ps2_resolver_user{nullptr}; \
   /* Movie calls travel in the same stream as pictures. The host reports a field’s \
@@ -94,7 +101,7 @@ namespace aurora::input { int pad_motor_levels(std::uint32_t player, std::uint32
 // Unconditional (reset() is null-safe): prepare() builds the renderer at boot, before any frame makes ps2_active true, and the renderer keeps its own
 // device reference. Left for ~Live, that last reference is dropped AFTER aurora_shutdown() closed the window's X connection, and the Vulkan
 // driver's swapchain destroy then writes to the freed connection ("double free or corruption" on Mesa: a game closed before its first picture).
-#define NIMBUS_PS2_SHUTDOWN if (ps2_active) { aurora::webgpu::set_present_override({}); } ps2_graphics.reset(); ps2_active = false;
+#define NIMBUS_PS2_SHUTDOWN ps2_rumble_tick(true); if (ps2_active) { aurora::webgpu::set_present_override({}); } ps2_graphics.reset(); ps2_active = false;
 #define NIMBUS_PS2_IDLE_WAIT(ns) ns
 #define NIMBUS_PS2_IDLE ps2_rumble_tick();
 #else

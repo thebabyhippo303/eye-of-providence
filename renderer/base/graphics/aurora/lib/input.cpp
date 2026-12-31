@@ -26,8 +26,8 @@ namespace {
 constexpr uint32_t kPortPreferencesMagic = SBIG('CPRT');
 constexpr uint32_t kPortPreferencesVersion = 3;
 constexpr uint32_t kMaxPersistedStringLength = 256;
-constexpr uint16_t kDefaultDeviceRumbleIntensityLow = 0x8000;
-constexpr uint16_t kDefaultDeviceRumbleIntensityHigh = 0x8000;
+constexpr uint16_t kDefaultDeviceRumbleIntensityLow = 0xFFFF;
+constexpr uint16_t kDefaultDeviceRumbleIntensityHigh = 0xFFFF;
 
 enum class PortPreferenceState : uint8_t {
   Unset = 0,
@@ -393,12 +393,16 @@ SDL_JoystickID add_controller(SDL_JoystickID which) noexcept {
       controller.m_deadZones.emulateTriggers = false;
     }
     const auto props = SDL_GetGamepadProperties(ctrl);
+#if defined(SDL_PLATFORM_ANDROID)
+    controller.m_hasRumble = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+#else
     controller.m_hasRumble = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, true);
+#endif
     controller.m_hasRgbLed = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false);
     SDL_JoystickID instance = SDL_GetJoystickID(SDL_GetGamepadJoystick(ctrl));
-    Log.info("Added controller '{}' (instance {}, vid {:04x}, pid {:04x}, type {})",
+    Log.info("Added controller '{}' (instance {}, vid {:04x}, pid {:04x}, type {}, rumble {})",
              SDL_GetGamepadName(ctrl) != nullptr ? SDL_GetGamepadName(ctrl) : "unknown", instance, controller.m_vid,
-             controller.m_pid, static_cast<int>(SDL_GetGamepadType(ctrl)));
+             controller.m_pid, static_cast<int>(SDL_GetGamepadType(ctrl)), controller.m_hasRumble ? 1 : 0);
     g_GameControllers[instance] = controller;
     apply_port_preferences();
     return instance;
@@ -456,11 +460,12 @@ bool controller_has_rumble(Uint32 instance) noexcept {
   return false;
 }
 
-void controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
+bool controller_rumble(uint32_t instance, uint16_t low_freq_intensity, uint16_t high_freq_intensity,
                        uint16_t duration_ms) noexcept {
   if (auto it = g_GameControllers.find(instance); it != g_GameControllers.end()) {
-    SDL_RumbleGamepad(it->second.m_controller, low_freq_intensity, high_freq_intensity, duration_ms);
+    return SDL_RumbleGamepad(it->second.m_controller, low_freq_intensity, high_freq_intensity, duration_ms);
   }
+  return false;
 }
 
 void get_device_rumble_intensity(uint16_t* low_freq_intensity, uint16_t* high_freq_intensity) noexcept {

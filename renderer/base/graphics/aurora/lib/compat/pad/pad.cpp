@@ -1005,6 +1005,10 @@ void PADClearAllVirtualStatus() {
   g_virtualPadActive.fill(false);
 }
 
+// Finite SDL3 rumble duration (ms) refreshed periodically by the renderer tick while sustained rumble is active.
+// Passing 0 disables SDL3's internal watchdog resend, causing ~5s hardware cutoffs on Xbox/DualSense controllers.
+static constexpr u16 kRumbleKeepaliveDurationMs = 2500;
+
 void PADControlMotor(const u32 chan, const u32 cmd) {
   const auto controller = aurora::input::get_controller_for_player(chan);
   if (should_use_device_rumble(chan, controller)) {
@@ -1034,59 +1038,125 @@ void PADControlMotor(const u32 chan, const u32 cmd) {
     if (cmd == PAD_MOTOR_STOP) {
       aurora::input::controller_rumble(instance, 0, 1, 0);
     } else if (cmd == PAD_MOTOR_RUMBLE) {
-      aurora::input::controller_rumble(instance, 1, 1, 0);
+      aurora::input::controller_rumble(instance, 1, 1, kRumbleKeepaliveDurationMs);
     } else if (cmd == PAD_MOTOR_STOP_HARD) {
       aurora::input::controller_rumble(instance, 0, 0, 0);
     }
   } else {
-    if (cmd == PAD_MOTOR_STOP) {
-      aurora::input::controller_rumble(instance, 0, 0, 1);
-    } else if (cmd == PAD_MOTOR_RUMBLE) {
-      aurora::input::controller_rumble(instance, controller->m_rumbleIntensityLow, controller->m_rumbleIntensityHigh,
-                                       0);
-    } else if (cmd == PAD_MOTOR_STOP_HARD) {
+    if (cmd == PAD_MOTOR_STOP || cmd == PAD_MOTOR_STOP_HARD) {
       aurora::input::controller_rumble(instance, 0, 0, 0);
+      if (device_rumble_available_for_port(chan)) {
+        aurora::device::rumble(0, 0, 0);
+      }
+    } else if (cmd == PAD_MOTOR_RUMBLE) {
+      if (!aurora::input::controller_rumble(instance, controller->m_rumbleIntensityLow,
+                                            controller->m_rumbleIntensityHigh, kRumbleKeepaliveDurationMs) &&
+          device_rumble_available_for_port(chan)) {
+        aurora::device::rumble(controller->m_rumbleIntensityLow, controller->m_rumbleIntensityHigh, 0);
+      }
     }
   }
 }
 
-// Nimbus 2.2 (PS2 host, nimbus_ps2_pad_rumble): a pad with two motors of its own levels (DualShock 2: big 0..255, small on / off) through the
-// rules of PADControlMotor above: the player's controller, at the strength set for that controller (the big motor's level scales the
-// low-frequency strength, the small motor is the high-frequency one); the device's own motor for player 1 where PADControlMotor would use it;
-// a GameCube controller through its adapter is on / off. Returns 2 = the device's motor, 1 = the controller, 0 = nothing to drive.
 namespace aurora::input {
-int pad_motor_levels(const uint32_t player, const uint32_t big, const bool small_on) noexcept {
+// GameCube PAD motor command (sagas_gx_pad_rumble): cmd 0=PAD_MOTOR_STOP, 1=PAD_MOTOR_RUMBLE, 2=PAD_MOTOR_STOP_HARD.
+// strength_pct (0..100) scales full motor range; force_device routes port 0 to Android VIBRATOR_SERVICE directly.
+// Returns 2 = device motor, 1 = controller motor, 0 = nothing to drive.
+int pad_motor_command(const uint32_t player, const uint32_t cmd, const uint32_t strength_pct,
+                      const bool force_device) noexcept {
   const auto controller = get_controller_for_player(player);
-  const uint32_t level = big > 255 ? 255 : big;
-  if (should_use_device_rumble(player, controller)) {
-    u16 low = 0;
-    u16 high = 0;
-    if (controller != nullptr) {
-      EnsureMappingLoaded(controller);
-      low = controller->m_rumbleIntensityLow;
-      high = controller->m_rumbleIntensityHigh;
-    } else {
-      get_device_rumble_intensity(&low, &high);
+  const auto instance = get_instance_for_player(player);
+  const uint32_t pct = strength_pct > 100u ? 100u : strength_pct;
+  const bool dev_avail = device_rumble_available_for_port(player);
+  const bool active = (cmd == PAD_MOTOR_RUMBLE) && pct > 0u;
+
+  if (!active) {
+    int stopped = 0;
+    if (controller != nullptr && instance >= 0) {
+      if (controller->m_isGameCube && cmd == PAD_MOTOR_STOP) {
+        controller_rumble(instance, 0, 1, 0);
+      } else {
+        controller_rumble(instance, 0, 0, 0);
+      }
+      stopped = 1;
     }
-    aurora::device::rumble(static_cast<u16>(low * level / 255u), small_on ? high : u16{0}, 0);
+    if (dev_avail) {
+      aurora::device::rumble(0, 0, 0);
+      if (stopped == 0 || force_device || should_use_device_rumble(player, controller)) {
+        stopped = 2;
+      }
+    }
+    return stopped;
+  }
+
+  const u16 level = static_cast<u16>((65535u * pct) / 100u);
+  if (dev_avail && (force_device || should_use_device_rumble(player, controller))) {
+    aurora::device::rumble(level, level, 0);
     return 2;
   }
-  if (controller == nullptr) {
-    return 0;
+  if (controller != nullptr && instance >= 0) {
+    if (controller->m_isGameCube) {
+      if (controller_rumble(instance, 1, 1, kRumbleKeepaliveDurationMs)) {
+        return 1;
+      }
+    } else if (controller_rumble(instance, level, level, kRumbleKeepaliveDurationMs)) {
+      return 1;
+    }
   }
+  if (dev_avail) {
+    aurora::device::rumble(level, level, 0);
+    return 2;
+  }
+  return 0;
+}
+
+// Nimbus 2.2 (PS2 host, nimbus_ps2_pad_rumble): DualShock 2 motors (big 0..255, small on/off) with strength_pct (0..100)
+// and force_device support matching pad_motor_command. Returns 2 = device motor, 1 = controller, 0 = nothing to drive.
+int pad_motor_levels(const uint32_t player, const uint32_t big, const bool small_on, const uint32_t strength_pct,
+                     const bool force_device) noexcept {
+  const auto controller = get_controller_for_player(player);
   const auto instance = get_instance_for_player(player);
-  if (instance < 0) {
-    return 0;
+  const uint32_t level = big > 255u ? 255u : big;
+  const uint32_t pct = strength_pct > 100u ? 100u : strength_pct;
+  const bool dev_avail = device_rumble_available_for_port(player);
+  const u16 low = static_cast<u16>((65535u * level * pct) / (255u * 100u));
+  const u16 high = small_on ? static_cast<u16>((65535u * pct) / 100u) : u16{0};
+  const u16 dur = (low != 0u || high != 0u) ? kRumbleKeepaliveDurationMs : u16{0};
+
+  if (dur == 0u) {
+    int stopped = 0;
+    if (controller != nullptr && instance >= 0) {
+      controller_rumble(instance, 0, 0, 0);
+      stopped = 1;
+    }
+    if (dev_avail) {
+      aurora::device::rumble(0, 0, 0);
+      if (stopped == 0 || force_device || should_use_device_rumble(player, controller)) {
+        stopped = 2;
+      }
+    }
+    return stopped;
   }
-  if (controller->m_isGameCube) {
-    const u16 on = (level != 0 || small_on) ? 1 : 0;
-    controller_rumble(instance, on, on, 0);
-    return 1;
+
+  if (dev_avail && (force_device || should_use_device_rumble(player, controller))) {
+    aurora::device::rumble(low, high, 0);
+    return 2;
   }
-  EnsureMappingLoaded(controller);
-  controller_rumble(instance, static_cast<u16>(controller->m_rumbleIntensityLow * level / 255u),
-                    small_on ? controller->m_rumbleIntensityHigh : u16{0}, 0);
-  return 1;
+  if (controller != nullptr && instance >= 0) {
+    if (controller->m_isGameCube) {
+      const u16 on = (low != 0u || high != 0u) ? 1 : 0;
+      if (controller_rumble(instance, on, on, dur)) {
+        return 1;
+      }
+    } else if (controller_rumble(instance, low, high, dur)) {
+      return 1;
+    }
+  }
+  if (dev_avail) {
+    aurora::device::rumble(low, high, 0);
+    return 2;
+  }
+  return 0;
 }
 } // namespace aurora::input
 

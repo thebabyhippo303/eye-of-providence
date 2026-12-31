@@ -40,6 +40,7 @@ static void nimbus_pin_thread_from_env(const char* var) {
 #endif
 #include "touch_hud_plan.hpp"   // 2.0 TOUCH: the touch HUD plan (read by the PSP renderer, LOOK) and the host's race values
 #include <nimbus/gxcore/stylize.hpp>
+namespace aurora::input { int pad_motor_command(std::uint32_t player, std::uint32_t cmd, std::uint32_t strength_pct, bool force_device) noexcept; }
 // Copyright (c) 2026 The Nimbus Project.
 // SPDX-License-Identifier: GPL-3.0-only
 // Graphics-only experimental bridge. CPU/audio/input/disc remain in the host.
@@ -214,6 +215,40 @@ static std::function<bool(uint64_t)> finish_profile;
 #endif
 struct Live:s::NativePlanSink {
  std::atomic<unsigned> agb_tier{0};std::atomic<uint64_t> agb_capture_ns{0},agb_capture_spans{0}; /* GX-thread capture cost (per-second profile line) */std::shared_ptr<std::vector<uint32_t>> agb_raw_block;uint64_t agb_raw_epoch=0; /* host thread: the last copied memory block by epoch */std::unique_ptr<s::AgbSceneCaptureCache> agb_capture_cache;s::AgbCompositor agb_compositor;bool agb_active=false;/* 2.2 LOCALPLAY (GBA side by side): console 2 of a LOCAL SHARED-SCREEN VS session, its own capture cache, memory block and compositor; the picture is both consoles side by side */std::unique_ptr<s::AgbSceneCaptureCache> agb2_capture_cache;std::shared_ptr<std::vector<uint32_t>> agb2_raw_block;uint64_t agb2_raw_epoch=0;std::unique_ptr<s::AgbCompositor> agb2_compositor;bool agb2_active=false;std::uint64_t agb2_revision=0;std::shared_ptr<s::AgbGpuScene> agb2_pending;std::vector<std::shared_ptr<s::AgbGpuScene>> agb2_spans;aurora::webgpu::TextureWithSampler agb2_last,agb_sbs;std::uint64_t agb_revision=0,agb_presented_revision=0;std::shared_ptr<s::AgbGpuScene> agb_pending;std::vector<std::shared_ptr<s::AgbGpuScene>> agb_spans;NIMBUS_PSP_LIVE_MEMBERS NIMBUS_PS2_LIVE_MEMBERS
+ std::atomic<std::uint32_t> gc_rumble_want[4]{};
+ std::atomic<bool> gc_rumble_pulse[4]{};
+ std::uint32_t gc_rumble_sent[4]={0,0,0,0};
+ std::uint32_t gc_rumble_strength[4]={100,100,100,100};
+ bool gc_rumble_dev[4]={false,false,false,false};
+ int gc_rumble_backend[4]={0,0,0,0};
+ std::chrono::steady_clock::time_point gc_rumble_at[4]{};
+ std::chrono::steady_clock::time_point gc_rumble_started[4]{};
+ void gc_rumble_tick(bool force_stop=false){
+  const bool enabled=!force_stop&&!menu.open&&!controls.paused&&s::g_rumble_enabled.load(std::memory_order_relaxed)!=0;
+  const std::uint32_t strength=enabled?std::uint32_t(std::clamp(s::g_rumble_strength.load(std::memory_order_relaxed),0,100)):0u;
+  const bool force_dev=s::g_rumble_device.load(std::memory_order_relaxed)!=0;
+  const auto now=std::chrono::steady_clock::now();
+  for(std::uint32_t port=0;port<4;++port){
+   const std::uint32_t raw=gc_rumble_want[port].load(std::memory_order_relaxed);
+   const bool pulsed=gc_rumble_pulse[port].exchange(false,std::memory_order_acq_rel);
+   std::uint32_t want=0u;
+   if(enabled&&strength>0u){
+    if(raw==1u||(pulsed&&gc_rumble_sent[port]!=1u)){want=1u;}
+    else if(gc_rumble_sent[port]==1u&&(now-gc_rumble_started[port])<std::chrono::milliseconds(45)){want=1u;}
+    else{want=raw;}
+   }
+   const bool active=(want==1u);
+   const auto refresh_ms=(gc_rumble_backend[port]==2)?std::chrono::milliseconds(20000):std::chrono::milliseconds(1000);
+   const bool keepalive=active&&(gc_rumble_sent[port]==1u)&&(now-gc_rumble_at[port])>=refresh_ms;
+   if(want==gc_rumble_sent[port]&&strength==gc_rumble_strength[port]&&force_dev==gc_rumble_dev[port]&&!keepalive)continue;
+   if(active&&gc_rumble_sent[port]!=1u)gc_rumble_started[port]=now;
+   gc_rumble_sent[port]=want;gc_rumble_strength[port]=strength;gc_rumble_dev[port]=force_dev;gc_rumble_at[port]=now;
+   const int sent=aurora::input::pad_motor_command(port,want,strength,force_dev);
+   gc_rumble_backend[port]=active?sent:0;
+   static const bool log_rumble=[]{const char* e=std::getenv("NIMBUS_GC_RUMBLE_LOG");return e&&e[0]=='1';}();
+   if(log_rumble)std::fprintf(stderr,"[gc-rumble] port %u cmd %u str %u%% dev %d -> %s%s\n",port,want,strength,force_dev?1:0,sent==2?"device":sent==1?"controller":"none",!enabled?" (off/menu/pause)":keepalive?" (keepalive)":pulsed&&raw!=1u?" (pulse-hold)":"");
+  }
+ }
  std::atomic<std::uint64_t> fast_appends=0,snapshot_ns=0,fifo_draw_commands=0,gpu_submit_ns=0,merged_draws=0,native_direct_draws=0,native_direct_bytes=0,native_owned_bytes=0,native_plan_batches=0,native_plan_merges=0;
  std::optional<s::PreparedDraw> pending_native;
  // GX-thread working state, passed explicitly (no thread_local): the texel cache of captured batches and the
@@ -1337,7 +1372,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
  const char* ft_path=NIMBUS_DEVENV("NIMBUS_FRAME_TIME_LOG");std::vector<std::pair<std::uint64_t,std::uint64_t>> ft_log;
  void present_picture(std::uint32_t addr,bool& in_frame){if(ft_path)ft_log.push_back({frames.load(),IdleMeter::now_ns()});if(frame_digest_on)frame_digest_collect(false);aurora::gfx::gxcore::vtx_reuse_frame();aurora::gfx::gxcore::tex_upload_frame();
     if(xfb_frames!=presented_xfb){presented_xfb=xfb_frames;draw_done_frames++;}if((addr&0x1fffffffu)!=last_present_addr)xfb_flips++;
-    if(agb_active){if(agb_revision!=agb_presented_revision){game_frames++;agb_presented_revision=agb_revision;}}else if(!psp_active&&shown_frames.present(addr))game_frames++;aurora::vi::set_next_xfb(addr&0x1fffffffu);last_present_addr=addr&0x1fffffffu;last_present=std::chrono::steady_clock::now();aurora::vi::show_queued_xfb();aurora::vi::set_output_blanked(false);if(agb_active){if(!agb_compositor.complete()){fail_at(__LINE__);return;}if(agb2_active&&agb2_last.texture)agb_present_side_by_side();else aurora::webgpu::set_present_override(agb_compositor.picture());}NIMBUS_PSP_PRESENT NIMBUS_PS2_PRESENT update_movie_override(); dynres_step();   /* 2.2 MOVIE: after the console pictures, so an HD movie frame wins on every console (PSP / PS2 set their picture every present) */overlay();merged_draws+=aurora::gfx::g_mergedDrawCallCount;aurora_end_frame();in_frame=false;frames++;
+    if(agb_active){if(agb_revision!=agb_presented_revision){game_frames++;agb_presented_revision=agb_revision;}}else if(!psp_active&&shown_frames.present(addr))game_frames++;aurora::vi::set_next_xfb(addr&0x1fffffffu);last_present_addr=addr&0x1fffffffu;last_present=std::chrono::steady_clock::now();aurora::vi::show_queued_xfb();aurora::vi::set_output_blanked(false);if(agb_active){if(!agb_compositor.complete()){fail_at(__LINE__);return;}if(agb2_active&&agb2_last.texture)agb_present_side_by_side();else aurora::webgpu::set_present_override(agb_compositor.picture());}gc_rumble_tick();NIMBUS_PSP_PRESENT NIMBUS_PS2_PRESENT update_movie_override(); dynres_step();   /* 2.2 MOVIE: after the console pictures, so an HD movie frame wins on every console (PSP / PS2 set their picture every present) */overlay();merged_draws+=aurora::gfx::g_mergedDrawCallCount;aurora_end_frame();in_frame=false;frames++;
 #ifndef NIMBUS_FINAL_RELEASE   // 2.2 NOPROF: LIVE.json (dev tools read it) is not written by a final release renderer
     if(frames%30==0)status("running");
 #endif
@@ -2506,7 +2541,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
    if(decode_measure_wanted&&!in_frame&&!decode_measuring)decode_measure([&]{if(last_present_addr){aurora::vi::set_next_xfb(last_present_addr);aurora::vi::show_queued_xfb();}menu.draw(metrics());});  // Measure again / a resolution without an answer: between frames
    if(NpStats ns;np_stats.take(ns))menu.netplay.note(ns);
    if(gpu_ring.empty()){
-    {IdleScope idle(&gpu_idle_ns);gpu_ring.not_empty.wait([&]{return closing||failed||!gpu_ring.empty();},NIMBUS_PS2_IDLE_WAIT(4000000));}NIMBUS_PS2_IDLE
+    {IdleScope idle(&gpu_idle_ns);gpu_ring.not_empty.wait([&]{return closing||failed||!gpu_ring.empty();},NIMBUS_PS2_IDLE_WAIT(4000000));}gc_rumble_tick();NIMBUS_PS2_IDLE
     NIMBUS_PSP2_SERVICE   /* 2.2 LOCALPLAY: console 2's frames of a one-window LOCAL 2 PLAYERS session (none otherwise) */
     if(gpu_ring.empty()){if(closing||failed)break;
      // Pausing may strand an unfinished game frame: no Present job can arrive while the CPU is paused.
@@ -2585,7 +2620,7 @@ const auto start=std::chrono::steady_clock::now();if(!d.finish(gpu_scratch)){fai
    nimbus::pipes::report(stderr);nimbus::precompile::write_boot_record();   /* AOT: the real-boot record (only when NIMBUS_BOOT_RECORD_DIR is set) */std::uint64_t an=0;double ams=0;aurora::gfx::pipeline_on_demand_stats(an,ams);std::fprintf(stderr,"[gx] aurora on-demand builds (1.9 counter): %llu (%.1f ms)\n",(unsigned long long)an,ams);}
   std::fprintf(stderr,"[gx] thread arena segments made: %zu (1 MiB each)\n",s::ThreadArena::segments_made().load(std::memory_order_relaxed));
   if(diag.enabled()){diag.finish();std::fprintf(stderr,"[gx] session diagnostics saved: %s\n",diag.path().c_str());}
-  status(failed?"graphics stopped":"closed");NIMBUS_PSP_SHUTDOWN NIMBUS_PS2_SHUTDOWN if(agb_active){agb_pending.reset();agb_spans.clear();aurora::webgpu::set_present_override({});agb_compositor.reset();}if(agb2_compositor){agb2_pending.reset();agb2_spans.clear();agb2_last={};agb_sbs={};agb2_compositor.reset();}aurora_shutdown();wake_all_queues();
+  status(failed?"graphics stopped":"closed");gc_rumble_tick(true);NIMBUS_PSP_SHUTDOWN NIMBUS_PS2_SHUTDOWN if(agb_active){agb_pending.reset();agb_spans.clear();aurora::webgpu::set_present_override({});agb_compositor.reset();}if(agb2_compositor){agb2_pending.reset();agb2_spans.clear();agb2_last={};agb_sbs={};agb2_compositor.reset();}aurora_shutdown();wake_all_queues();
  }
  // --- Native GX stream: gather-pipe bytes straight from the game CPU thread.
  // No host command processor, FIFO or decoder is involved. One GX thread
@@ -3743,6 +3778,13 @@ extern "C" void sagas_gx_graphics_metrics(void* opaque,double fps,double vps,dou
 }
 
 extern "C" void sagas_gx_graphics_set_input(void* opaque,SagasLiveInput callback){static_cast<Live*>(opaque)->input_callback=callback;}
+extern "C" __attribute__((visibility("default"))) void sagas_gx_pad_rumble(void* opaque,int port,unsigned cmd){
+ if(!opaque||port<0||port>3)return;
+ auto* l=static_cast<Live*>(opaque);
+ const std::uint32_t c=cmd<=2u?std::uint32_t(cmd):0u;
+ l->gc_rumble_want[port].store(c,std::memory_order_relaxed);
+ if(c==1u)l->gc_rumble_pulse[port].store(true,std::memory_order_release);
+}
 extern "C" void sagas_gx_graphics_content_aspect(void* opaque,unsigned width,unsigned height){
  if(!opaque)return;float aspect=width&&height?float(width)/float(height):0.f;
  if(aspect!=0.f&&(aspect<0.25f||aspect>4.f))return;
