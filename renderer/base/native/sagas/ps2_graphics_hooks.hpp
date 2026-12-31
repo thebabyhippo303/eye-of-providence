@@ -18,7 +18,7 @@ namespace aurora::input { int pad_motor_levels(std::uint32_t player, std::uint32
      last sent. ps2_rumble_tick (renderer thread, every present and every idle turn) sends a change through the GameCube pad path's own rules \
      (aurora::input::pad_motor_levels beside PADControlMotor). While the in-game menu is open or the game is paused the motors are off, and \
      come back with the game. */ \
-  std::atomic<std::uint32_t> ps2_rumble_want[2]{}; std::uint32_t ps2_rumble_sent[2] = {0, 0}; std::uint32_t ps2_rumble_strength[2] = {100, 100}; bool ps2_rumble_dev[2] = {false, false}; int ps2_rumble_backend[2] = {0, 0}; std::chrono::steady_clock::time_point ps2_rumble_at[2]{}; \
+  std::atomic<std::uint32_t> ps2_rumble_want[2]{}; std::uint32_t ps2_rumble_sent[2] = {0, 0}; std::uint32_t ps2_rumble_strength[2] = {33, 33}; bool ps2_rumble_dev[2] = {false, false}; int ps2_rumble_backend[2] = {0, 0}; std::chrono::steady_clock::time_point ps2_rumble_at[2]{}; \
   void ps2_rumble_tick(bool force_stop = false) { \
     const bool enabled = !force_stop && !menu.open && !controls.paused && ::nimbus::sagas::g_rumble_enabled.load(std::memory_order_relaxed) != 0; \
     const std::uint32_t strength = enabled ? std::uint32_t(std::clamp(::nimbus::sagas::g_rumble_strength.load(std::memory_order_relaxed), 0, 100)) : 0u; \

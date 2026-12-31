@@ -218,7 +218,7 @@ struct Live:s::NativePlanSink {
  std::atomic<std::uint32_t> gc_rumble_want[4]{};
  std::atomic<bool> gc_rumble_pulse[4]{};
  std::uint32_t gc_rumble_sent[4]={0,0,0,0};
- std::uint32_t gc_rumble_strength[4]={100,100,100,100};
+ std::uint32_t gc_rumble_strength[4]={33,33,33,33};
  bool gc_rumble_dev[4]={false,false,false,false};
  int gc_rumble_backend[4]={0,0,0,0};
  std::chrono::steady_clock::time_point gc_rumble_at[4]{};

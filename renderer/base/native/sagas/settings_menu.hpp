@@ -66,7 +66,7 @@ namespace nimbus::sagas {
 inline std::atomic<int> g_audio_volume{100};
 // Controller & device rumble settings applied by gc_rumble_tick() and ps2_rumble_tick(); set by Controls page.
 inline std::atomic<int> g_rumble_enabled{1};
-inline std::atomic<int> g_rumble_strength{100};
+inline std::atomic<int> g_rumble_strength{33};
 inline std::atomic<int> g_rumble_device{0};
 
 struct Settings {
@@ -817,7 +817,7 @@ struct SettingsMenu {
  void apply_volume(){g_audio_volume.store(settings.get("audio_mute",0)?0:std::clamp(settings.get("audio_volume",100),0,100));}
  void apply_rumble(){
   g_rumble_enabled.store(settings.get("rumble",1)?1:0,std::memory_order_relaxed);
-  g_rumble_strength.store(std::clamp(settings.get("rumble_strength",100),0,100),std::memory_order_relaxed);
+  g_rumble_strength.store(std::clamp(settings.get("rumble_strength",33),0,100),std::memory_order_relaxed);
   g_rumble_device.store(settings.get("rumble_device",0)?1:0,std::memory_order_relaxed);
  }
  void page_audio(){
@@ -1237,7 +1237,7 @@ struct SettingsMenu {
    head("RUMBLE");
    if(check("Rumble","rumble",1,"Controller and handheld vibration when the game requests rumble",kIcPad))apply_rumble();
    if(settings.get("rumble",1)){
-    if(slider("Rumble strength","rumble_strength",10,100,100,"%d%%","Strength of controller and handheld vibration",kIcPad,10))apply_rumble();
+    if(slider("Rumble strength","rumble_strength",10,100,33,"%d%%","Strength of controller and handheld vibration",kIcPad,1))apply_rumble();
 #if defined(__ANDROID__)
     if(check("Use device vibration","rumble_device",0,"Route player 1 rumble to the handheld or phone motor instead of the gamepad driver",kIcPad))apply_rumble();
 #endif

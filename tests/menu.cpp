@@ -138,7 +138,7 @@ int main() {
             PerformanceHud::normalize_renderer_label("C:\\eop\\bin\\v5r-nofifo.dll")),
         "custom windows dll shown");
   check(nimbus::sagas::g_rumble_enabled.load() == 1, "rumble enabled default");
-  check(nimbus::sagas::g_rumble_strength.load() == 100, "rumble strength default");
+  check(nimbus::sagas::g_rumble_strength.load() == 33, "rumble strength default");
   check(nimbus::sagas::g_rumble_device.load() == 0, "rumble device default");
   for (ImVec2 d : {ImVec2(640,480),ImVec2(1280,720),ImVec2(720,1280),ImVec2(2560,1080)}) {
     for (bool touch : {false,true}) {
