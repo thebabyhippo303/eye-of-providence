@@ -47,6 +47,7 @@
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_scancode.h>
+#include "rumble_settings.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -64,10 +65,6 @@
 namespace nimbus::sagas {
 // Master volume 0..100 applied to every audio stream of the game; set by the Audio page.
 inline std::atomic<int> g_audio_volume{100};
-// Controller & device rumble settings applied by gc_rumble_tick() and ps2_rumble_tick(); set by Controls page.
-inline std::atomic<int> g_rumble_enabled{1};
-inline std::atomic<int> g_rumble_strength{33};
-inline std::atomic<int> g_rumble_device{0};
 
 struct Settings {
  std::map<std::string,std::string> values;std::string path;

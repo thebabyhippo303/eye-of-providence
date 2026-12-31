@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Exercise the actual menu art, controls and performance HUD without a window.
 #include "../renderer/base/native/sagas/performance_hud.hpp"
+#include "../renderer/base/native/sagas/rumble_settings.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
