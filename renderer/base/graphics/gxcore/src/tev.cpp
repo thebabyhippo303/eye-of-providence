@@ -192,7 +192,11 @@ std::string alpha_test_term(std::uint8_t code, const char* ref) {
 }
 
 // Whether any indirect state is live: a used indirect stage, or a stage with an indirect flag.
+// An indirect lookup samples a texture map; with no resolved texture (key.textured is 0) the WGSL has no tex0
+// binding to sample and no texture map is uploaded, so indirect state left on an untextured draw is inert.
 bool indirect_live(const ShaderKey& key) {
+  if (key.textured == 0u || key.num_tex_gens == 0u)
+    return false;
   if (key.n_indirect_stages_used != 0u)
     return true;
   for (std::uint32_t s = 0; s < key.num_tev_stages && s < kMaxTevStages; ++s) {
